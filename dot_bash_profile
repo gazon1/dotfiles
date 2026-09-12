@@ -1,0 +1,14 @@
+# .bash_profile
+
+# Get the aliases and functions
+if [ -f ~/.bashrc ]; then
+    . ~/.bashrc
+fi
+
+# User specific environment and startup programs
+
+## [Completion]
+## Completion scripts setup. Remove the following line to uninstall
+[ -f /home/max/.dart-cli-completion/bash-config.bash ] && . /home/max/.dart-cli-completion/bash-config.bash || true
+## [/Completion]
+

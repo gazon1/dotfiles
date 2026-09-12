@@ -1,0 +1,15 @@
+# Исключаем приватные данные
+dot_gitconfig.local
+.git-credentials
+
+# Исключаем мусор от zsh/editor
+*.swp
+*.swp.*
+.zcompdump*
+.zsh_history
+.z
+.z.lock
+
+# Исключаем скомпилированные плагины zgenom
+.zgenom/
+.zgenom.zsh

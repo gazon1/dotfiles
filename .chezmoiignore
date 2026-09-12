@@ -1,0 +1,8 @@
+dot_gitconfig.local
+.git-credentials
+.zcompdump*
+.zsh_history
+.z
+.z.lock
+.zgenom/
+.zgenom.zsh
