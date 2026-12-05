@@ -1,0 +1,8 @@
+[tools]
+"aqua:atuinsh/atuin" = "latest"
+"aqua:ouch-org/ouch" = "latest"
+"aqua:sharkdp/fd" = "latest"
+"aqua:starship/starship" = "latest"
+node = "26"
+"npm:@sourcegraph/scip-python" = "latest"
+pnpm = "latest"

@@ -1,0 +1,46 @@
+theme = Catppuccin Macchiato
+
+#font-family = FiraCode Nerd Font
+font-size = 16
+
+copy-on-select = clipboard
+confirm-close-surface = false
+
+
+
+# --- Шрифт (самое важное для читаемости) ---
+font-family = "JetBrainsMono Nerd Font"
+font-size = 14
+font-thicken = true          
+# Делает текст жирнее и приятнее на Retina/4K
+
+
+# --- Отступы (визуально "воздух" в окне) ---
+window-padding-x = 10
+window-padding-y = 10
+
+# --- Курсор ---
+cursor-style = bar           
+# bar, block, underline
+cursor-style-blink = false   
+# Выключить мерцание = спокойнее для глаз
+
+# Пример с Leader-клавишей (Ctrl+Space), как в Vim
+keybind = ctrl+space>s>a=new_split:left
+keybind = ctrl+space>s>d=new_split:right
+keybind = ctrl+space>n>a=goto_split:left
+keybind = ctrl+space>n>d=goto_split:right
+keybind = ctrl+space>z=toggle_split_zoom    
+# Развернуть панель на весь экран и обратно
+
+keybind = global:cmd+grave_accent=toggle_quick_terminal  
+# Cmd + ` (тильда)
+quick-terminal-position = bottom
+quick-terminal-animation-duration = 0.15
+
+
+keybind = cmd+up=jump_to_prompt:-1
+keybind = cmd+down=jump_to_prompt:1
+
+
+shell-integration = detect

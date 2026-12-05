@@ -1,8 +1,11 @@
-# Исключаем приватные данные
-dot_gitconfig.local
+# Приватные данные — источник правды .chezmoiignore, здесь страховка
+.config/secrets.env
+.config/fish/conf.d/99-secrets.fish
+.gitconfig.local
 .git-credentials
+.ssh/id_*
 
-# Исключаем мусор от zsh/editor
+# Мусор от zsh/editor
 *.swp
 *.swp.*
 .zcompdump*
@@ -10,6 +13,7 @@ dot_gitconfig.local
 .z
 .z.lock
 
-# Исключаем скомпилированные плагины zgenom
+# Скомпилированные плагины и кеши менеджеров
 .zgenom/
 .zgenom.zsh
+.antidote/

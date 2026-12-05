@@ -1,0 +1,12 @@
+# Точка входа. Модули подключаются по порядку номеров.
+# Версии языков — mise, плагины — Antidote, prompt — Starship.
+
+: ${ZDOTDIR:=$HOME/.config/zsh}
+
+for _conf in "$ZDOTDIR"/[0-9][0-9]-*.zsh; do
+  [[ -r "$_conf" ]] && source "$_conf"
+done
+unset _conf
+
+# Локальные настройки машины, не попадают в git
+[[ -r "$ZDOTDIR/90-local.zsh" ]] && source "$ZDOTDIR/90-local.zsh"

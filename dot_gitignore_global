@@ -1,0 +1,20 @@
+# Editor swap files
+*.swp
+*.swp.*
+
+# Zsh completion dump
+.zcompdump*
+.zsh_history
+
+# Zoxide DB
+.z
+.z.lock
+
+# Zgenom compiled plugins (managed separately)
+.zgenom/
+.zgenom.zsh
+
+# Pipx virtualenvs (managed separately)
+.local/share/chezmoi/
+
+**/.claude/settings.local.json

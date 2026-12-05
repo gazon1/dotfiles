@@ -1,0 +1,10 @@
+# Antidote: порядок важен, zsh-syntax-highlighting обязан быть последним
+getantidote/use-omz
+ohmyzsh/ohmyzsh path:lib
+ohmyzsh/ohmyzsh path:plugins/git
+ohmyzsh/ohmyzsh path:plugins/sudo
+ohmyzsh/ohmyzsh path:plugins/docker
+ohmyzsh/ohmyzsh path:plugins/docker-compose
+ohmyzsh/ohmyzsh path:plugins/command-not-found
+zsh-users/zsh-autosuggestions
+zsh-users/zsh-syntax-highlighting

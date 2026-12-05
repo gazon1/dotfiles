@@ -1,10 +1,16 @@
 [include]
     path = ~/.gitconfig.local
 
-[credential]
-    helper = store
 [core]
     autocrlf = input
     excludesFile = ~/.gitignore_global
 [init]
     defaultBranch = main
+[safe]
+    directory = *
+[credential "https://github.com"]
+    helper =
+    helper = !/usr/bin/gh auth git-credential
+[credential "https://gist.github.com"]
+    helper =
+    helper = !/usr/bin/gh auth git-credential

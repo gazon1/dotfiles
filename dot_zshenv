@@ -1,0 +1,7 @@
+# ZDOTDIR: все файлы zsh живут в ~/.config/zsh
+export ZDOTDIR="$HOME/.config/zsh"
+
+# nix installer hook
+if [ -e "$HOME/.nix-profile/etc/profile.d/nix.sh" ]; then
+  . "$HOME/.nix-profile/etc/profile.d/nix.sh"
+fi

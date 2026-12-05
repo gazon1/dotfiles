@@ -1,3 +1,6 @@
+# Tool installers append to a plain ~/.bashrc, which chezmoi then overwrites.
+# Machine-local bits live in ignored files below instead.
+
 # ~/.bashrc: executed by bash(1) for non-login shells.
 # see /usr/share/doc/bash/examples/startup-files (in the package bash-doc)
 # for examples
@@ -119,3 +122,8 @@ fi
 alias code-server-setup='code-server --bind-addr 0.0.0.0:8080'
 
 [ -f ~/.fzf.bash ] && source ~/.fzf.bash
+
+# Local-only PATH additions and secrets, kept out of git
+[ -r "$HOME/.config/secrets.env" ] && . "$HOME/.config/secrets.env"
+if [ -d "$HOME/.minimax/bin" ]; then PATH="$HOME/.minimax/bin:$PATH"; fi
+export PATH="$HOME/.opencode/bin:$PATH"

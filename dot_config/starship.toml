@@ -1,0 +1,27 @@
+add_newline = false
+format = "$time$username$directory$git_branch$git_status$nodejs$java$rust$cmd_duration$line_break$character"
+
+[time]
+disabled = false
+time_format = "%H:%M:%S"
+format = "[$time]($style) "
+
+[username]
+show_always = true
+style_user = "bold yellow"
+format = "[$user]($style)"
+
+[hostname]
+ssh_only = false
+format = "[@$hostname]($style) "
+
+[directory]
+truncation_length = 3
+truncate_to_repo = true
+style = "bold cyan"
+
+[git_status]
+style = "bold red"
+
+[cmd_duration]
+min_time = 1000
