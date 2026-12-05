@@ -51,3 +51,60 @@ gt() {
   git commit -m "${1:-.}" || return
   git push
 }
+
+# Поиск файла по имени в текущем дереве (не путать с бинарником fd — его не затеняем)
+ff() {
+  find . -type f -iname "*$1*"
+}
+
+# Поиск директории по имени (fd-find занят бинарником)
+fdir() {
+  find . -type d -iname "*$1*"
+}
+
+# Последние N команд (h 20)
+h() {
+  history | tail -n "${1:-20}"
+}
+
+# Поиск по истории
+hgrep() {
+  history | grep "$1"
+}
+
+# Размер директории (dirsize /path/to/dir)
+dirsize() {
+  du -sh "${1:-.}"
+}
+
+# Универсальная распаковка архивов
+extract() {
+  if [ -f "$1" ]; then
+    case "$1" in
+      *.tar.bz2) tar xjf "$1" ;;
+      *.tar.gz)  tar xzf "$1" ;;
+      *.bz2)     bunzip2 "$1" ;;
+      *.rar)     unrar x "$1" ;;
+      *.gz)      gunzip "$1" ;;
+      *.tar)     tar xf "$1" ;;
+      *.tbz2)    tar xjf "$1" ;;
+      *.tgz)     tar xzf "$1" ;;
+      *.zip)     unzip "$1" ;;
+      *.7z)      7z x "$1" ;;
+      *)         print -u2 "unknown archive format: $1"; return 1 ;;
+    esac
+  else
+    print -u2 "not a regular file: $1"
+    return 1
+  fi
+}
+
+# IP домена
+ipinfo() {
+  dig +short "$1"
+}
+
+# Очистка терминала, включая scrollback
+cls() {
+  clear && printf '\e[3J'
+}

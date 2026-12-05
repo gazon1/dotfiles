@@ -19,6 +19,7 @@ if status is-interactive
     abbr --add dco 'docker compose'
     abbr --add drest 'sudo systemctl restart docker'
     abbr --add lzd 'lazydocker'
+    abbr --add dclean 'docker system prune -f && docker image prune -f'
 
     # dnf: не затеняем системные имена
     abbr --add dnfup 'sudo dnf upgrade -y'
@@ -32,4 +33,5 @@ if status is-interactive
     abbr --add myip 'curl -s https://api.ipify.org'
     abbr --add ports 'ss -tulpn'
     abbr --add psg 'pgrep -af'
+    abbr --add show_ip 'curl -s https://ipinfo.io/ip'
 end

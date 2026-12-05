@@ -18,6 +18,7 @@ alias gl='git log --oneline --graph -15'
 alias dco='docker compose'
 alias drest='sudo systemctl restart docker'
 alias lzd='lazydocker'
+alias dclean='docker system prune -f && docker image prune -f'
 
 # --- dnf: не затеняем системные имена update/install/remove/search ---
 alias dnfup='sudo dnf upgrade -y'
@@ -31,3 +32,4 @@ alias restart_wifi='sudo systemctl restart NetworkManager'
 alias myip='curl -s https://api.ipify.org'
 alias ports='ss -tulpn'
 alias psg='pgrep -af'
+alias show_ip='curl -s https://ipinfo.io/ip'

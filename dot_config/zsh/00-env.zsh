@@ -12,6 +12,8 @@ path=(
   "$HOME/.local/bin"
   "$HOME/bin"
   "$HOME/.cargo/bin"
+  "$HOME/.pub-cache/bin"
+  "$HOME/flutter/bin"
   "$JAVA_HOME/bin"
   "$ANDROID_HOME/platform-tools"
   "$ANDROID_HOME/emulator"
