@@ -1,0 +1,52 @@
+{
+  "place": "none",
+  "title": "Git Panel",
+  "palette": [
+    {
+      "title": "Git: Switch Branch",
+      "command": "git-panel-gpt.branches",
+      "group": "Git",
+      "words": "checkout refs find"
+    },
+    {
+      "title": "Git: Fetch",
+      "command": "git-panel-gpt.fetch",
+      "group": "Git",
+      "words": "remote"
+    },
+    {
+      "title": "Git: Pull",
+      "command": "git-panel-gpt.pull",
+      "group": "Git",
+      "words": "remote fast-forward"
+    },
+    {
+      "title": "Git: Push",
+      "command": "git-panel-gpt.push",
+      "group": "Git",
+      "words": "remote"
+    },
+    {
+      "title": "Git: Refresh",
+      "command": "git-panel-gpt.refresh",
+      "group": "Git",
+      "words": "reload"
+    },
+    {
+      "title": "Git: Write Commit Message",
+      "command": "git-panel-gpt.write",
+      "group": "Git",
+      "words": "generate ai commit message"
+    },
+    {
+      "title": "Git: Ask ChatGPT to Review PR",
+      "command": "git-panel-gpt.chatgpt",
+      "group": "Git",
+      "words": "chatgpt review pr prompt browser"
+    }
+  ],
+  "cloned_from": {
+    "name": "git-panel",
+    "version": "0.1.20"
+  }
+}

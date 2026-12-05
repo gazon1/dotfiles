@@ -371,7 +371,7 @@
                           "id": "changes",
                           "type": "block",
                           "content": {
-                            "mod": "git-panel",
+                            "mod": "git-panel-gpt",
                             "props": {
                               "bare": true
                             }
