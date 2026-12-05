@@ -1,0 +1,534 @@
+// GitHub for the focused checkout: the pull request, its checks, commits and
+// linked issues, plus the three workflows that make work.
+//   props { part: "issue" }  gh issue develop: a worktree tied to an issue
+//   props { part: "base" }   a worktree started from a chosen ref
+//   props { part: "clone" }  gh repo clone into a new space
+// No part: the panel (the "github" layout's dock, or an overlay).
+
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
+import {
+  run, props, closeOverlay, theme, panes, exec, home, appHome,
+  readTextFile, notify, checking, window, openOverlay,
+} from "herdr";
+import { msg, head, tilde, ago, slug, branchName, issueNumber, parseRepo, badBranch } from "./util.js";
+
+const PR_FIELDS = "number,title,state,isDraft,url,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,closingIssuesReferences";
+const CHECK_FIELDS = "name,state,bucket,link";
+const ISSUE_FIELDS = "number,title,state,url";
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+async function sh(command, args, cwd, on, timeout) {
+  try {
+    return await exec(command, args, { cwd, on, ...(timeout ? { timeout } : {}) });
+  } catch (e) {
+    return { code: -1, stdout: "", stderr: msg(e) };
+  }
+}
+async function git(cwd, args, on) {
+  const r = await sh("git", args, cwd, on);
+  return { ok: r.code === 0, out: (r.stdout || "").trim(), err: (r.stderr || r.stdout || "").trim() };
+}
+async function gh(cwd, args, on) {
+  const r = await sh("gh", args, cwd, on, 60_000);
+  const out = (r.stdout || "").trim();
+  let json = null;
+  if (out) { try { json = JSON.parse(out); } catch {} }
+  return { ok: r.code === 0, json, err: (r.stderr || r.stdout || "").trim() };
+}
+
+// The repo a folder belongs to: its top, the shared main checkout, its name.
+async function repoOf(folder, on) {
+  if (!folder) return null;
+  const top = await git(folder, ["rev-parse", "--show-toplevel"], on);
+  if (!top.ok) return null;
+  const common = await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], on);
+  const main = common.ok ? (common.out.endsWith("/.git") ? common.out.slice(0, -5) : common.out) : top.out;
+  const parts = main.split("/");
+  return { top: top.out, main, name: parts.at(-1) === ".bare" ? parts.at(-2) : parts.at(-1) };
+}
+
+// New checkouts land beside the shipped worktree mod's, on the same preference.
+async function root(userHome) {
+  const raw = await readTextFile(appHome() + "/settings.json");
+  const directory = (raw === null ? {} : JSON.parse(raw)).worktrees?.directory || "~/.herdr/worktrees";
+  if (typeof directory !== "string" || !directory.trim()) throw new Error("worktrees.directory must be a non-empty path.");
+  let path = directory.replace(/\\/g, "/");
+  if (path === "~" || path.startsWith("~/")) path = userHome.replace(/\\/g, "/").replace(/\/$/, "") + path.slice(1);
+  if (!path.startsWith("/") && !/^[A-Za-z]:\//.test(path)) throw new Error("worktrees.directory must be absolute or start with ~/.");
+  return path.replace(/\/+$/, "");
+}
+
+// Local branches, remotes and tags, for the base ref list.
+async function refs(cwd, on) {
+  const r = await git(cwd, ["for-each-ref", "--format=%(refname)\t%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"], on);
+  if (!r.ok) return [];
+  return r.out.split("\n").filter(Boolean).map((line) => {
+    const cut = line.indexOf("\t");
+    const full = line.slice(0, cut), name = line.slice(cut + 1);
+    const kind = full.startsWith("refs/heads/") ? "local" : full.startsWith("refs/remotes/") ? "remote" : "tag";
+    return { name, kind };
+  }).filter((ref) => ref.kind !== "remote" || !ref.name.endsWith("/HEAD"));
+}
+
+const BUCKET_COLOR = { pass: "done", fail: "blocked", pending: "working", skipping: "dim", cancel: "dim" };
+const MERGE = {
+  CLEAN: "ready to merge", DIRTY: "conflicts", BEHIND: "behind base", BLOCKED: "blocked",
+  UNSTABLE: "checks failing", UNKNOWN: "GitHub is still checking", DRAFT: "draft",
+};
+const REVIEW = {
+  APPROVED: "approved", REVIEW_REQUIRED: "review required",
+  CHANGES_REQUESTED: "changes requested", null: "no reviews yet",
+};
+
+export default class Github extends View {
+  init(_props, cx) {
+    const p = props() || {};
+    this.cx = cx;
+    this.part = p.part || "panel";
+    this.folder = p.folder || null;
+    this.on = p.machine || null;
+    this.handle = cx.focus_handle();
+    this.busy = false;
+    this.error = "";
+    this.data = null;
+    this.token = 0;
+    this.refs = [];
+    this.issue = null;
+    if (this.part === "panel") this.startPanel(cx);
+    else this.startDialog(cx);
+  }
+
+  // The checkout this copy talks about: where its pane is, else the focused one.
+  place() {
+    if (this.folder) return { cwd: this.folder, branch: null };
+    return panes().find((p) => p.focused) || null;
+  }
+
+  close() {
+    if (props() && props().overlay) closeOverlay(props().overlay);
+  }
+
+  // ---- the panel ----
+
+  startPanel(cx) {
+    this.handle.focus();
+    if (checking()) return;
+    this.refresh();
+    // The key is read live, so a branch or folder switch is picked up within seconds;
+    // GitHub itself is only asked when that key moves or a minute has passed.
+    cx.timer.every(5_000, () => { if (window()?.visible !== false) this.refresh(); });
+  }
+
+  async refresh() {
+    const cx = this.cx;
+    const p = this.place();
+    const token = ++this.token;
+    if (!p || !p.cwd) {
+      this.data = { error: "No focused terminal." };
+      return cx.notify();
+    }
+    const key = p.cwd + "|" + (p.branch || "");
+    if (key === this.key && this.data && !this.data.error && Date.now() - (this.data.at || 0) < 60_000) return;
+    this.key = key;
+    this.loading = true;
+    cx.notify();
+    try {
+      const repo = await repoOf(p.cwd, this.on);
+      if (token !== this.token) return;
+      if (!repo) {
+        this.data = { folder: p.cwd, error: "This folder is not a git repository." };
+        this.loading = false;
+        return cx.notify();
+      }
+      const [branch, pr, checks] = await Promise.all([
+        git(repo.top, ["rev-parse", "--abbrev-ref", "HEAD"], this.on),
+        gh(repo.top, ["pr", "view", "--json", PR_FIELDS], this.on),
+        gh(repo.top, ["pr", "checks", "--json", CHECK_FIELDS], this.on),
+      ]);
+      if (token !== this.token) return;
+      const pull = pr.ok && pr.json && pr.json.number ? pr.json : null;
+      let ahead = null, behind = null, commits = [];
+      if (pull && pull.baseRefName) {
+        const range = "origin/" + pull.baseRefName + "...HEAD";
+        const [counts, log] = await Promise.all([
+          git(repo.top, ["rev-list", "--left-right", "--count", range], this.on),
+          git(repo.top, ["log", "--format=%h\t%s", "-8", "origin/" + pull.baseRefName + "..HEAD"], this.on),
+        ]);
+        if (token !== this.token) return;
+        if (counts.ok) [ahead, behind] = counts.out.split(/\s+/).map(Number);
+        commits = log.ok ? log.out.split("\n").filter(Boolean).map((line) => {
+          const cut = line.indexOf("\t");
+          return { oid: line.slice(0, cut), subject: line.slice(cut + 1) };
+        }) : [];
+      }
+      this.data = {
+        repo,
+        branch: branch.out && branch.out !== "HEAD" ? branch.out : p.branch || "",
+        pull, checks: Array.isArray(checks.json) ? checks.json : [],
+        ahead, behind, commits,
+        gh: pull ? null : head(pr.err),
+        at: Date.now(),
+      };
+      this.error = "";
+    } catch (e) {
+      this.error = msg(e);
+    }
+    this.loading = false;
+    cx.notify();
+  }
+
+  // Open a GitHub page with gh, which knows this machine's browser and auth.
+  web(args) {
+    const cwd = (this.data && this.data.repo && this.data.repo.top) || this.folder;
+    if (cwd) sh("gh", args, cwd, this.on);
+  }
+
+  // A dialog over the panel, carrying the checkout it should work on.
+  ask(part) {
+    const p = this.place();
+    const size = { issue: [560, 500], base: [560, 450], clone: [520, 380] }[part];
+    openOverlay({
+      mod: "github", kind: "dialog", width: size[0], height: size[1],
+      props: { part, folder: (p && p.cwd) || this.folder, machine: this.on },
+    });
+  }
+
+  header(t) {
+    const button = (id, glyph, label, action) => div().id(id).size(24).flex_none().flex().items_center().justify_center()
+      .rounded(6).text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .accessibility_label(label).tooltip(label).on_click(action).child(glyph);
+    const d = this.data;
+    return h_flex().h(36).px(12).gap(8).flex_none().items_center().border_b(1).border_color(t.border)
+      .child(div().flex_none().opacity(0.8).child(svg("mods/github/mark.svg").size(14).text_color(t.foreground)))
+      .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground)
+        .child(d && d.repo ? d.repo.name + " · " + d.branch : "GitHub"))
+      .when(this.loading, (el) => el.child(div().flex_none().text_color(t.dim).frames(SPINNER, 90)))
+      .child(button("gh-refresh", "↻", "Refresh", () => { this.data = null; this.refresh(); }))
+      .when(Boolean(props() && props().overlay), (el) => el.child(button("gh-close", "✕", "Close", () => this.close())));
+  }
+
+  footer(t) {
+    const action = (id, part, label) => h_flex().id(id).h(28).px(9).flex_none().items_center().rounded(7)
+      .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .accessibility_label(label).on_click(() => this.ask(part)).child(label);
+    const d = this.data;
+    return h_flex().h(42).px(10).gap(2).flex_none().items_center().border_t(1).border_color(t.border)
+      .child(action("gh-new-base", "base", "New worktree"))
+      .child(action("gh-new-issue", "issue", "From issue"))
+      .child(action("gh-new-clone", "clone", "Clone repo"))
+      .child(div().flex_1())
+      .when(Boolean(d && d.at), (el) => el.child(div().pr(6).text_size(10.5).text_color(t.dim).child(ago(d.at))));
+  }
+
+  chip(t, text, color) {
+    return h_flex().h(18).px(7).rounded(4).bg(t.raised).items_center().text_size(10.5).text_color(color).child(text);
+  }
+
+  sections(t, d) {
+    const out = [];
+    const pull = d.pull;
+    if (!pull) {
+      out.push(v_flex().gap(4)
+        .child(div().text_color(t.muted).child("No pull request for this branch."))
+        .when(Boolean(d.branch), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(d.branch)))
+        .when(Boolean(d.gh) && !/no pull requests found/i.test(d.gh), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(d.gh))));
+    } else {
+      const state = pull.isDraft ? "Draft" : pull.state === "OPEN" ? "Open" : pull.state === "MERGED" ? "Merged" : "Closed";
+      const tint = pull.state === "MERGED" ? t.done : pull.state === "OPEN" ? t.accent : t.blocked;
+      out.push(v_flex().gap(6)
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_none().text_size(11).text_color(t.dim).child("#" + pull.number))
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).tooltip(pull.title).child(pull.title))
+          .child(div().flex_none().text_size(10.5).text_color(tint).child(state)))
+        .child(div().cursor_pointer().text_size(11.5).text_color(t.muted).hover((s) => s.text_color(t.accent))
+          .on_click(() => this.web(["pr", "view"])).child((pull.url || "").replace(/^https?:\/\//, "")))
+        .child(h_flex().gap(10).text_size(11.5).min_w(0)
+          .child(div().flex_1().min_w(0).truncate().text_color(t.dim).tooltip(pull.baseRefName + " ← " + pull.headRefName).child(pull.baseRefName + " ← " + pull.headRefName))
+          .when(d.ahead !== null, (el) => el.child(div().flex_none().text_color(t.muted).child("↑" + d.ahead + " ↓" + d.behind)))));
+      const merge = MERGE[pull.mergeStateStatus] || (pull.mergeStateStatus || "").toLowerCase();
+      const review = REVIEW[String(pull.reviewDecision)] || (pull.reviewDecision || "").toLowerCase();
+      const bad = pull.mergeStateStatus === "DIRTY" || pull.mergeable === "CONFLICTING" || pull.reviewDecision === "CHANGES_REQUESTED";
+      out.push(h_flex().gap(6).flex_wrap()
+        .when(Boolean(merge), (el) => el.child(this.chip(t, merge, bad ? t.blocked : pull.mergeStateStatus === "CLEAN" ? t.done : t.muted)))
+        .when(Boolean(review), (el) => el.child(this.chip(t, review, pull.reviewDecision === "APPROVED" ? t.done : pull.reviewDecision === "CHANGES_REQUESTED" ? t.blocked : t.muted)))
+        .when(pull.mergeable === "UNKNOWN", (el) => el.child(this.chip(t, "mergeability unknown", t.dim))));
+      for (const issue of (pull.closingIssuesReferences || []).slice(0, 4)) {
+        out.push(h_flex().id("gh-issue-" + issue.number).gap(8).items_center().cursor_pointer()
+          .rounded(6).px(4).py(2).hover((s) => s.bg(t.hover))
+          .on_click(() => this.web(["issue", "view", String(issue.number)]))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child("#" + issue.number))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(issue.title || "")));
+      }
+    }
+    if (d.checks.length) {
+      const count = (bucket) => d.checks.filter((c) => c.bucket === bucket).length;
+      const words = [["pass", "passed"], ["fail", "failed"], ["pending", "running"], ["skipping", "skipped"], ["cancel", "cancelled"]]
+        .filter((row) => count(row[0]) > 0)
+        .map((row) => count(row[0]) + " " + row[1])
+        .join(" · ");
+      out.push(v_flex().gap(5)
+        .child(h_flex().gap(6).items_center()
+          .child(div().text_size(11).text_color(t.dim).child("CHECKS"))
+          .child(div().text_size(11.5).text_color(count("fail") ? t.blocked : count("pending") ? t.working : t.done).child(words)))
+        .children(d.checks.slice(0, 12).map((check) => h_flex().id("gh-check-" + check.name).gap(8).items_center().rounded(6).px(4).py(2)
+          .child(div().size(6).flex_none().rounded(3).bg(t[BUCKET_COLOR[check.bucket] || "dim"]))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(check.name))
+          .child(div().flex_none().text_size(10.5).text_color(t.dim).child(check.bucket || check.state)))));
+    }
+    if (d.commits.length) {
+      out.push(v_flex().gap(5)
+        .child(div().text_size(11).text_color(t.dim).child("COMMITS · " + d.commits.length + (d.commits.length === 8 ? "+" : "")))
+        .children(d.commits.map((commit) => h_flex().gap(8).items_center()
+          .child(div().flex_none().text_size(11).text_color(t.accent).child(commit.oid))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).tooltip(commit.subject).child(commit.subject)))));
+    }
+    return out;
+  }
+
+  renderPanel(t) {
+    const d = this.data;
+    return v_flex().id("github-panel").size_full().bg(t.surface).text_size(12.5)
+      .child(this.header(t))
+      .child(div().flex_1().min_h(0).relative()
+        .child(v_flex().id("gh-body").size_full().overflow_y_scroll().p(12).gap(12)
+          .when(!d, (el) => el.child(div().text_color(t.dim).child(this.loading ? "Reading GitHub…" : "…")))
+          .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
+          .when(Boolean(d && d.error), (el) => el.child(div().text_color(t.muted).child(d.error)))
+          .children(d && !d.error ? this.sections(t, d) : []))
+        .child(Scrollbar.vertical("gh-body").absolute().inset_0()))
+      .child(this.footer(t));
+  }
+
+  // ---- the dialogs ----
+
+  startDialog(cx) {
+    this.handle.focus();
+    const labels = {
+      issue: ["issue number or URL", "base ref (default branch)"],
+      base: ["branch name", "base ref (HEAD)"],
+      clone: ["owner/repo, HTTPS or SSH URL", "clone into"],
+    }[this.part];
+    this.first = InputState.new({ placeholder: labels[0] });
+    this.second = InputState.new({ placeholder: labels[1] });
+    // The issue dialog names the branch from the title, and lets it be changed.
+    this.third = this.part === "issue" ? InputState.new({ placeholder: "branch name (from the title)" }) : null;
+    for (const input of [this.first, this.second, this.third].filter(Boolean)) {
+      input.on("change", () => { this.error = ""; cx.notify(); });
+      input.on("submit", () => this.onEnter());
+    }
+    cx.timer.after(60, () => this.first.focus());
+    if (checking()) return;
+    cx.spawn(async () => {
+      try {
+        this.userHome = this.on ? await remoteHome(this.on) : home();
+        if (this.part !== "clone") this.root = await root(this.userHome);
+        this.folder = this.folder || (panes().find((p) => p.focused) || {}).cwd || null;
+        this.repo = await repoOf(this.folder, this.on);
+        if (this.part === "clone") {
+          if (!this.second.value()) this.second.set_value(this.userHome + "/Developer");
+        } else if (!this.repo) {
+          this.error = "This folder is not a git repository: open one first.";
+        } else if (this.part === "issue") {
+          const info = await gh(this.repo.top, ["repo", "view", "--json", "defaultBranchRef"], this.on);
+          this.second.set_value((info.json && info.json.defaultBranchRef && info.json.defaultBranchRef.name) || "main");
+        } else {
+          this.second.set_value("HEAD");
+          this.refs = await refs(this.repo.top, this.on);
+        }
+      } catch (e) { this.error = msg(e); }
+      cx.notify();
+    });
+  }
+
+  value(input) {
+    return (input && input.value ? input.value() : "").trim();
+  }
+
+  // The branch the dialog will make, and where it lands unless the person edits it.
+  branch() {
+    if (this.part === "clone") return "";
+    if (this.part === "issue") return this.value(this.third) || (this.issue ? branchName(this.issue) : "");
+    return this.value(this.first);
+  }
+
+  path(branch) {
+    return this.root + "/" + this.repo.name + "/" + slug(branch);
+  }
+
+  async submit() {
+    if (this.busy || checking()) return;
+    this.busy = true;
+    this.error = "";
+    this.cx.notify();
+    try {
+      if (this.part === "clone") await this.clone();
+      else if (this.part === "issue") await this.fromIssue();
+      else await this.fromBase();
+    } catch (e) { this.error = msg(e); }
+    this.busy = false;
+    this.cx.notify();
+  }
+
+  // Checkout made: a space on it, and the dialog goes away.
+  async done(path, branch, body) {
+    run("space.new", { folder: path, machine: this.on || "" });
+    notify({ title: branch + " ready", body, level: "success" });
+    this.close();
+  }
+
+  async fromBase() {
+    if (!this.repo) throw new Error("This folder is not a git repository: open one first.");
+    const branch = this.value(this.first);
+    if (!branch) throw new Error("Type a branch name.");
+    if (badBranch(branch)) throw new Error("That is not a valid git branch name.");
+    const base = this.value(this.second) || "HEAD";
+    const exists = await git(this.repo.top, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch], this.on);
+    if (!exists.ok) {
+      const commit = await git(this.repo.top, ["rev-parse", "--verify", "--quiet", base + "^{commit}"], this.on);
+      if (!commit.ok) throw new Error(base + " is not a commit here. Run git fetch, then pick another ref.");
+    }
+    const path = this.path(branch);
+    const args = exists.ok ? ["worktree", "add", path, branch] : ["worktree", "add", "-b", branch, path, base];
+    const made = await git(this.repo.top, args, this.on, 600_000);
+    if (!made.ok) throw new Error(head(made.err) || "git worktree add failed.");
+    // gh issue develop made the branch; here git did, and the space follows it.
+    run("space.new", { folder: path, machine: this.on || "" });
+    notify({ title: branch + " ready", body: "A new space in " + tilde(path, this.userHome) + (exists.ok ? "." : " from " + base + "."), level: "success" });
+    this.close();
+  }
+
+  async fromIssue() {
+    if (!this.repo) throw new Error("This folder is not a git repository: open one first.");
+    const number = issueNumber(this.value(this.first));
+    if (!number) throw new Error("Type an issue number or its GitHub URL.");
+    const branch = this.branch();
+    if (!branch) throw new Error("Press Enter on the issue first: it suggests the branch name.");
+    if (badBranch(branch)) throw new Error("That is not a valid git branch name.");
+    const path = this.path(branch);
+    const base = this.value(this.second);
+    const exists = await git(this.repo.top, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch], this.on);
+    if (exists.ok) throw new Error(branch + " already exists here: open it as a worktree instead.");
+    const args = ["issue", "develop", String(number), "--name", branch, "--worktree", path, "--checkout"];
+    if (base) args.push("--base", base);
+    // GitHub makes the linked branch itself: a failure may still have created one.
+    const made = await sh("gh", args, this.repo.top, this.on, 600_000);
+    if (made.code !== 0) {
+      const hint = /already exists|linked branch/i.test(made.stderr || "") ? " The issue's Development section on GitHub shows what exists." : "";
+      throw new Error((head(made.stderr || made.stdout) || "gh issue develop failed.") + hint);
+    }
+    await this.done(path, branch, "Linked to #" + number + " in its Development section.");
+  }
+
+  async clone() {
+    const raw = this.value(this.first);
+    if (!raw) throw new Error("Type a repository: owner/repo, an HTTPS or an SSH URL.");
+    // owner/repo, https://host/owner/repo(.git), git@host:owner/repo(.git).
+    const repo = parseRepo(raw);
+    if (!repo) throw new Error("That does not look like a repository: owner/repo, an HTTPS or an SSH URL.");
+    const host = repo.host, ownerRepo = repo.ownerRepo, name = repo.name;
+    // owner/repo is shorthand on github.com; any other host keeps its name.
+    const base = this.value(this.second).replace(/\/+$/, "") || this.userHome + "/Developer";
+    const dir = base.endsWith("/" + name) ? base : base + "/" + name;
+    if ((await git("/", ["-C", dir, "rev-parse", "--show-toplevel"], this.on)).ok) {
+      run("space.new", { folder: dir, machine: this.on || "" });
+      notify({ title: name + " opened", body: "That folder already holds a repository.", level: "info" });
+      return this.close();
+    }
+    const parent = dir.split("/").slice(0, -1).join("/") || "/";
+    await sh("mkdir", ["-p", parent], null, this.on);
+    const target = host === "github.com" ? ownerRepo : host + "/" + ownerRepo;
+    const made = await sh("gh", ["repo", "clone", target, dir], parent, this.on, 600_000);
+    if (made.code !== 0) throw new Error(head(made.stderr || made.stdout) || "gh repo clone failed.");
+    await this.done(dir, name, "Cloned into " + tilde(dir, this.userHome) + ".");
+  }
+
+  // Issue: the first Enter reads the title, the next one creates.
+  onEnter() {
+    if (this.busy) return;
+    if (this.part === "issue" && !this.issue) this.cx.spawn(() => this.readIssue());
+    else this.submit();
+  }
+
+  key(e, cx) {
+    if (e.key === "escape") return this.close();
+    if (e.key !== "enter") return;
+    cx.stop_propagation();
+    this.onEnter();
+  }
+
+  async readIssue() {
+    const number = issueNumber(this.value(this.first));
+    if (!number || !this.repo) return;
+    const r = await gh(this.repo.top, ["issue", "view", String(number), "--json", ISSUE_FIELDS], this.on);
+    if (!r.ok || !r.json) {
+      this.issue = null;
+      this.error = head(r.err) || "Could not read that issue.";
+    } else {
+      this.issue = r.json;
+      this.error = "";
+      if (!this.value(this.third)) this.third.set_value(branchName(r.json));
+      if (r.json.state === "CLOSED") this.error = "#" + number + " is closed: gh issue develop still works, but pick that deliberately.";
+    }
+    this.cx.notify();
+  }
+
+  field(t, input, label, hint) {
+    return v_flex().gap(4)
+      .child(h_flex().gap(6)
+        .child(div().text_size(11).text_color(t.dim).child(label))
+        .when(Boolean(hint), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).opacity(0.7).child(hint))))
+      .child(Input.new(input).h(32).px(10).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_color(t.foreground));
+  }
+
+  renderDialog(t) {
+    const title = { issue: "Worktree from GitHub issue", base: "New worktree", clone: "Workspace from GitHub" }[this.part];
+    const detail = {
+      issue: "gh issue develop makes the branch, links it to the issue and checks it out.",
+      base: "A new branch from the ref below, checked out as a space. An existing branch is opened, not rebased.",
+      clone: "gh repo clone, then a space there. A folder that already holds the repository opens as it is.",
+    }[this.part];
+    const go = this.part === "clone" ? "clone" : "create";
+    const path = this.part !== "clone" && this.repo && this.root && this.branch() ? tilde(this.path(this.branch()), this.userHome) : "";
+    return v_flex().id("gh-dialog").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .size_full().p(16).gap(10).bg(t.popover).text_size(13)
+      .child(div().font_semibold().text_color(t.foreground).child(title))
+      .child(div().text_size(12).text_color(t.muted).child(detail))
+      .when(Boolean(this.issue), (el) => el.child(h_flex().gap(8).items_center()
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("#" + this.issue.number))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(this.issue.title))
+        .child(div().flex_none().text_size(10.5).text_color(t.muted).child(this.issue.state))))
+      .child(this.field(t, this.first, { issue: "Issue", base: "Branch", clone: "Repository" }[this.part],
+        this.part === "issue" ? "↵ reads the title, then the branch name is suggested" : this.part === "clone" ? "as gh names it" : ""))
+      .child(this.field(t, this.second, this.part === "clone" ? "Folder" : "Base ref",
+        this.part === "clone" ? this.userHome + "/Developer" : "local branch, remote branch or tag"))
+      .when(this.part === "issue", (el) => el.child(this.field(t, this.third, "Branch", path ? "worktree " + path : "suggested from the title")))
+      .when(Boolean(path) && this.part !== "issue", (el) => el.child(div().text_size(11).text_color(t.dim).child("worktree " + path)))
+      .when(this.part === "base" && this.refs.length > 0, (el) => el.child(
+        v_flex().gap(2).max_h(112).overflow_y_scroll()
+          .children(this.refs.slice(0, 60).map((ref) => h_flex().id("gh-ref-" + ref.name).h(22).px(6).gap(8).items_center().rounded(5)
+            .text_size(11.5).cursor_pointer().hover((s) => s.bg(t.hover))
+            .on_click(() => { this.second.set_value(ref.name); this.error = ""; })
+            .child(div().flex_none().w(48).text_color(t.dim).child(ref.kind))
+            .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(ref.name))))))
+      .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.error)))
+      .child(div().flex_1())
+      .child(h_flex().justify_end().gap(8).text_size(11).text_color(t.dim)
+        .when(this.busy, (el) => el.child(div().frames(SPINNER, 90)))
+        .child(div().child(this.busy ? "working…" : "↵ " + go + " · esc cancel")));
+  }
+
+  render(cx) {
+    this.cx = cx;
+    const t = theme();
+    if (this.part === "panel") return this.renderPanel(t);
+    return this.renderDialog(t);
+  }
+}
+
+async function remoteHome(on) {
+  let r = await sh("sh", ["-c", 'printf %s "$HOME"'], null, on);
+  if (!r.stdout || !r.stdout.trim()) r = await sh("powershell.exe", ["-NoProfile", "-Command", "[Console]::Write($HOME)"], null, on);
+  if (r.code !== 0 || !r.stdout.trim()) throw new Error("Could not find the home folder on that machine.");
+  return r.stdout.trim().replace(/\\/g, "/");
+}

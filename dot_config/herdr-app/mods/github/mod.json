@@ -1,0 +1,27 @@
+{
+  "place": "none",
+  "overlay": {
+    "width": 520,
+    "height": 640
+  },
+  "palette": [
+    {
+      "title": "GitHub",
+      "command": "layout.switch",
+      "args": {
+        "name": "github"
+      },
+      "group": "View",
+      "words": "pull request pr checks ci worktree issue"
+    },
+    {
+      "title": "GitHub panel",
+      "command": "mod.open",
+      "args": {
+        "name": "github"
+      },
+      "group": "View",
+      "words": "pull request pr checks"
+    }
+  ]
+}

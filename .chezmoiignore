@@ -22,3 +22,26 @@
 .zgenom/
 .zgenom.zsh
 .antidote/
+
+# Herdr app: track only what we author. The app rewrites shipped mods, frame/,
+# icons/ and every *.json it owns (view, shared, installed, window, ...).
+# .state/ holds the runtime-saved layouts; editing it is meaningless.
+.config/herdr-app/AGENTS.md
+.config/herdr-app/gpui-kit.d.ts
+.config/herdr-app/herdr.d.ts
+.config/herdr-app/herdr-app.sock
+.config/herdr-app/frame/
+.config/herdr-app/icons/
+.config/herdr-app/data/
+.config/herdr-app/telemetry/
+.config/herdr-app/update-notes-media/
+.config/herdr-app/update-notes.json
+.config/herdr-app/view.json
+.config/herdr-app/shared.json
+.config/herdr-app/seen.json
+.config/herdr-app/installed.json
+.config/herdr-app/window.json
+.config/herdr-app/windows.json
+.config/herdr-app/layouts/.state/
+# 800K type stubs, one copy per mod, refreshed by the app
+.config/herdr-app/mods/*/gpui-kit.d.ts
