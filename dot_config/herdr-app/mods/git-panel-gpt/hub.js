@@ -50,6 +50,11 @@ export function prLink(pr, repo, branch) {
   return pr?.number ? `#${pr.number}` : (branch ? `branch ${branch}` : "current PR");
 }
 
+// The merged pull request of a branch, when it has one.
+export function mergedOf(merged, branch) {
+  return (merged ?? []).find((p) => p.branch === branch) ?? null;
+}
+
 // gh accepts HOST/OWNER/REPO, also on Enterprise. Pin it to the selected run's
 // address: a remote or the focused folder can change while the window stays open.
 export function runRepo(run, repoUrl) {
@@ -123,13 +128,16 @@ export async function read(cwd, on) {
   // A part that could not be read keeps its empty shape, and says so: the panel must not keep a
   // failed read as what GitHub said (main.js writes the keeps).
   const quiet = (p) => p.then((v) => ({ ok: true, v }), () => ({ ok: false, v: [] }));
-  const [pr, run, release] = await Promise.all([
+  const [pr, merged, run, release] = await Promise.all([
     quiet(json(["pr", "list", "--state", "open", "--limit", String(MOST), "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup"], cwd, on)),
+    quiet(json(["pr", "list", "--state", "merged", "--limit", String(MOST), "--json", "number,title,url,headRefName,mergedAt"], cwd, on)),
     quiet(json(["run", "list", "--limit", String(MOST), "--json", "databaseId,headSha,status,conclusion,workflowName,url"], cwd, on)),
     quiet(json(["release", "list", "--limit", String(MOST), "--json", "tagName,isLatest,isPrerelease,isDraft"], cwd, on)),
   ]);
-  const [prs, runs, releases] = [pr.v, run.v, release.v];
-  const out = { prs: [], runs: {}, releases: {}, running: false, ok: pr.ok || run.ok || release.ok };
+  const [prs, merges, runs, releases] = [pr.v, merged.v, run.v, release.v];
+  const out = { prs: [], merged: [], runs: {}, releases: {}, running: false, ok: pr.ok || run.ok || release.ok };
+  // The pull requests that were merged: the panel says so, when a branch is one of them.
+  for (const p of merges ?? []) out.merged.push({ branch: p.headRefName, number: p.number, title: p.title, url: p.url, at: p.mergedAt });
   for (const p of prs ?? []) {
     let checks = null, failure = null;
     for (const c of p.statusCheckRollup ?? []) {

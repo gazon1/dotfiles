@@ -1206,7 +1206,8 @@ export default class GitPanel extends View {
           .child(svg(CHROME("git-branch")).size(12).flex_none())
           .child(div().min_w(0).truncate().text_color(t.foreground).child(branch))
           .child(svg(CHROME("chevron-down")).size(10).flex_none())
-          .when(Boolean(h?.gone), (x) => x.child(missingUpstreamBadge(t, h))))
+          .when(Boolean(h?.gone), (x) => x.child(missingUpstreamBadge(t, h)))
+          .when(Boolean(this.mergedOf(h)), (x) => x.child(this.mergedBadge(t, h))))
         .child(h_flex().flex_none().p(2).gap(2).rounded(8).bg(t.raised).child(tab("graph", "Graph")).child(tab("refs", "Refs")))))
       .when(Boolean(this.state), (e) => e.child(div().px(14).py(5).text_size(11.5).bg(t.blocked + "22").text_color(t.foreground).child(`${this.state} in progress: finish or abort it in a terminal. Actions wait until then.`)))
       .when(Boolean(this.note), (e) => e.child(h_flex().id("git-note").px(14).py(5).gap(8).items_start().text_size(11.5)
@@ -1427,6 +1428,22 @@ export default class GitPanel extends View {
           [div().text_color(t.ansi2).child(add ? `+${add}` : ""), div().text_color(t.ansi1).child(del ? `−${del}` : "")]))
         .children(rows))
       .child(Scrollbar.vertical("git-changed").absolute().inset_0());
+  }
+
+  // The merged pull request of the branch shown, when it has one.
+  mergedOf(h) { return hub.mergedOf(this.hub?.merged, h?.name); }
+
+  // The branch is merged: it says so, in green, and the pull request is there to open.
+  mergedBadge(t, h) {
+    const pr = this.mergedOf(h);
+    if (!pr) return null;
+    return h_flex().id("git-merged").flex_none().gap(4).items_center().rounded(6).px(6).h(22)
+      .text_size(11).text_color(t.ansi2).cursor_pointer().hover((e) => e.bg(t.hover))
+      .tooltip(`Merged: ${pr.title ?? ""}`.trim())
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); this.ask({ op: "url", url: pr.url }, cx); cx.notify(); })
+      .child(div().child("Merged"))
+      .child(div().child(`#${pr.number}`));
   }
 
   // The pull request of the branch shown, under its name: its number and title, and how its

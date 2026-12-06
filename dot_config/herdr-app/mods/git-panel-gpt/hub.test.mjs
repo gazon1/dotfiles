@@ -5,8 +5,8 @@ import { view, functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 
 const main = new URL("./main.js", import.meta.url);
 const hubURL = new URL("./hub.js", import.meta.url);
-const { prLink } = functionsFrom(hubURL, {}, ["prLink"]);
-const hub = { prLink };
+const { prLink, mergedOf } = functionsFrom(hubURL, {}, ["prLink", "mergedOf"]);
+const hub = { prLink, mergedOf };
 const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "conversationId", "pruneChats", "WEEK"]);
 
 test("the link is the pull request's own page", () => {
@@ -64,4 +64,32 @@ test("each worktree reviews in a browser session of its own, in a new tab", asyn
   assert.ok(calls[0][1].includes("--new-tab"));
   // The link of the chat that was made is read from the tab.
   assert.ok(calls.some(([, args]) => args.includes("get")));
+});
+
+test("the merged pull requests are read, and a branch knows its own", async () => {
+  const exec = async (cmd, args) => {
+    const merged = args[0] === "pr" && args.includes("merged");
+    const stdout = merged
+      ? JSON.stringify([{ number: 12, title: "Add the thing", url: "https://github.com/o/r/pull/12", headRefName: "feature/x", mergedAt: "2026-12-01T10:00:00Z" }])
+      : "[]";
+    return { code: 0, stdout, stderr: "" };
+  };
+  const { read, mergedOf } = functionsFrom(hubURL, { exec }, ["read", "mergedOf"]);
+  const data = await read("/repo", null);
+  assert.equal(data.merged.length, 1);
+  assert.equal(data.merged[0].branch, "feature/x");
+  assert.equal(data.merged[0].url, "https://github.com/o/r/pull/12");
+  assert.equal(mergedOf(data.merged, "feature/x").number, 12);
+  assert.equal(mergedOf(data.merged, "other"), null);
+});
+
+test("the panel knows the merged pull request of the branch it shows", () => {
+  const panel = view(main, { hub, chat, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }) });
+  Object.assign(panel, {
+    root: "/work", heads: [{ name: "feature/x", sha: "abc" }], status: { branch: "feature/x" }, remotes: [],
+    hub: { repo: { name: "o/r", url: "https://github.com/o/r", defaultBranch: "main" }, prs: [],
+      merged: [{ branch: "feature/x", number: 12, title: "Add the thing", url: "https://github.com/o/r/pull/12" }] },
+  });
+  assert.equal(panel.mergedOf(panel.current()).number, 12);
+  assert.equal(panel.mergedOf({ name: "other" }), null);
 });
