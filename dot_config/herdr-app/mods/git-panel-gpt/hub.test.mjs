@@ -132,7 +132,12 @@ test("each worktree reviews in a browser session of its own", async () => {
   const calls = [];
   const mod = view(main, {
     hub, chat, browser, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
-    exec: async (cmd, args) => { calls.push([cmd, args]); return { code: 0, stdout: "", stderr: "" }; },
+    exec: async (cmd, args) => {
+      calls.push([cmd, args]);
+      // The composer of the page is read with eval: chrome-use prints the answer as JSON.
+      if (args.includes("eval")) return { code: 0, stdout: '""', stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    },
     localStorage: { getItem: () => null, setItem: () => {} },
   });
   Object.assign(mod, {

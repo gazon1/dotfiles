@@ -80,6 +80,11 @@ test("the review of one pull request goes on in one tab", async () => {
   const exec = async (command, args) => {
     calls.push([command, ...args].join(" "));
     if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] Review - https://chatgpt.com/c/${conversation}\n`, stderr: "" };
+    // The composer is read with eval: chrome-use prints the answer as JSON, and an
+    // empty composer is an empty string.
+    if (args.includes("eval")) return { code: 0, stdout: '""', stderr: "" };
+    // The address of the tab that is active.
+    if (args.includes("get")) return { code: 0, stdout: `https://chatgpt.com/c/${conversation}`, stderr: "" };
     return { code: 0, stdout: "", stderr: "" };
   };
   const mod = panel({ exec });
@@ -124,4 +129,74 @@ test("a chat that does not load is said so, and nothing is sent", async () => {
   assert.match(mod.note?.error ?? "", /composer/, "the person is told that there is nowhere to write");
   assert.ok(!calls.some((c) => c.includes("press Enter")), "nothing was sent");
   assert.equal(mod.busy, null, "the button is free again");
+});
+
+test("a composer that cannot be read is not a send that worked", async () => {
+  const calls = [];
+  const exec = async (command, args) => {
+    calls.push([command, ...args].join(" "));
+    if (args.includes("list")) return { code: 0, stdout: "", stderr: "" };
+    // The composer cannot be read: a failed check says nothing about the send.
+    if (args.includes("eval")) return { code: 1, stdout: "", stderr: "eval failed" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const mod = panel({ exec });
+  mod.heads = [{ name: "feature/x", sha: "abc" }];
+  mod.status = { branch: "feature/x" };
+  mod.hub = { repo: { name: "o/r", url: "https://github.com/o/r" }, prs: { data: [{ branch: "feature/x", number: 7, oid: "abc" }] } };
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
+  assert.match(mod.note?.error ?? "", /could not be read/, "the person is told that the send is not known");
+  assert.equal(calls.filter((c) => c.includes("press Enter")).length, 1, "the prompt is not sent a second time");
+});
+
+test("a pull request outside of the cut-off list is asked for by name", async () => {
+  const asked = [];
+  const mod = panel({
+    hub: {
+      repo: async () => ({ name: "o/r", url: "https://github.com/o/r" }),
+      read: async () => ({
+        prs: { status: "ok", data: [], complete: false },
+        merged: { status: "ok", data: [] },
+        runs: { status: "ok", data: {} },
+        releases: { status: "ok", data: [] }, running: false,
+      }),
+      prsOfBranch: async (_root, _on, branch) => {
+        asked.push(branch);
+        return { status: "ok", data: [{ branch, number: 42, oid: "abc", title: "The one" }], error: "" };
+      },
+    },
+  });
+  mod.heads = [{ name: "feature/x", sha: "abc" }];
+  mod.status = { branch: "feature/x" };
+  const { cx, settle } = events();
+  mod.readHub(cx);
+  await settle();
+  assert.deepEqual(asked, ["feature/x"], "the pull request of the branch is asked for");
+  assert.equal(mod.hub.prs.data[0]?.number, 42, "the pull request of the branch is there");
+});
+
+test("a tab that shows another chat is not the chat of the pull request", async () => {
+  const calls = [];
+  const conversation = "6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d";
+  const other = "11111111-2222-3333-4444-555555555555";
+  const exec = async (command, args) => {
+    calls.push([command, ...args].join(" "));
+    if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] Review - https://chatgpt.com/c/${conversation}\n`, stderr: "" };
+    if (args.includes("eval")) return { code: 0, stdout: '""', stderr: "" };
+    // The tab that was picked shows another chat.
+    if (args.includes("get")) return { code: 0, stdout: `https://chatgpt.com/c/${other}`, stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const mod = panel({ exec });
+  mod.heads = [{ name: "feature/x", sha: "abc" }];
+  mod.status = { branch: "feature/x" };
+  mod.hub = { repo: { name: "o/r", url: "https://github.com/o/r" }, prs: { data: [{ branch: "feature/x", number: 7, oid: "abc" }] } };
+  mod.chats = { "github.com/o/r#7": { url: `https://chatgpt.com/c/${conversation}`, at: Date.now(), repo: "github.com/o/r", pr: 7 } };
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
+  assert.ok(calls.some((c) => c.includes("open https://chatgpt.com/c/" + conversation)), "the address of the chat is opened again");
+  assert.ok(calls.some((c) => c.includes("--reuse-tab")), "and it is the same tab, not a new one");
 });

@@ -72,6 +72,37 @@ export async function mergedOfBranch(cwd, on, branch) {
     title: p.title, url: p.url, at: p.mergedAt }));
 }
 
+// One open pull request as the panel lists it: the branch it is about, its checks, and the
+// job that failed, when one did.
+export function prEntry(p) {
+  let checks = null, failure = null;
+  for (const c of p.statusCheckRollup ?? []) {
+    const result = state(c.status ?? c.state, c.conclusion);
+    checks = worse(checks, result);
+    if (result === "fail" && !failure?.id) {
+      const check = failedCheck(c);
+      if (check.id || !failure) failure = check;
+    }
+  }
+  // `cross`: from a fork. Its branch has the name of one here only by chance, unless it is
+  // of the same commit (main.js looks). `jobs`: every check, for the panel's list of them.
+  return { branch: p.headRefName, oid: p.headRefOid, cross: Boolean(p.isCrossRepository),
+    number: p.number, title: p.title, url: p.url, draft: Boolean(p.isDraft), checks,
+    jobs: jobsOf(p.statusCheckRollup), failure };
+}
+
+// The open pull requests of one branch, asked for by name: the list of all of them is cut
+// off, and the pull request of the branch shown may be outside of it.
+export async function prsOfBranch(cwd, on, branch) {
+  try {
+    const list = await json(["pr", "list", "--state", "open", "--head", branch, "--limit", "20",
+      "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup"], cwd, on);
+    return { status: "ok", data: (list ?? []).map(prEntry), error: "" };
+  } catch (e) {
+    return { status: "error", data: [], error: String(e?.message ?? e) };
+  }
+}
+
 // gh accepts HOST/OWNER/REPO, also on Enterprise. Pin it to the selected run's
 // address: a remote or the focused folder can change while the window stays open.
 export function runRepo(run, repoUrl) {
@@ -163,20 +194,7 @@ export async function read(cwd, on) {
   const out = { prs: [], merged: [], runs: {}, releases: {}, running: false };
   // The pull requests that were merged: the panel says so, when a branch is one of them.
   for (const p of merges ?? []) out.merged.push({ branch: p.headRefName, oid: p.headRefOid, number: p.number, title: p.title, url: p.url, at: p.mergedAt });
-  for (const p of prs ?? []) {
-    let checks = null, failure = null;
-    for (const c of p.statusCheckRollup ?? []) {
-      const result = state(c.status ?? c.state, c.conclusion);
-      checks = worse(checks, result);
-      if (result === "fail" && !failure?.id) {
-        const check = failedCheck(c);
-        if (check.id || !failure) failure = check;
-      }
-    }
-    // `cross`: from a fork. Its branch has the name of one here only by chance, unless it is
-    // of the same commit (main.js looks). `jobs`: every check, for the panel's list of them.
-    out.prs.push({ branch: p.headRefName, oid: p.headRefOid, cross: Boolean(p.isCrossRepository), number: p.number, title: p.title, url: p.url, draft: Boolean(p.isDraft), checks, jobs: jobsOf(p.statusCheckRollup), failure });
-  }
+  for (const p of prs ?? []) out.prs.push(prEntry(p));
   for (const r of runs ?? []) {
     const s = state(r.status, r.conclusion);
     if (!s) continue;

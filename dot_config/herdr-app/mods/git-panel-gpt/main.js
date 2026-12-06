@@ -622,11 +622,25 @@ export default class GitPanel extends View {
   readHub(cx) {
     if (this.hubBusy || !this.root) return;
     const root = this.root, on = this.on, began = Date.now();
+    // The branch shown: the pull request of it may be outside of the list of the
+    // open ones, and it is asked for by name then.
+    const branch = this.current()?.name ?? null;
     this.hubBusy = true; this.hubAt = Date.now();
     cx.spawn(async (cx) => {
       try {
         const [repo, data] = await Promise.all([hub.repo(root, on), hub.read(root, on)]);
-        if (this.root === root) {
+        // The list of the open pull requests is cut off: the pull request of the
+        // branch shown may be outside of it, and a branch without one would be
+        // taken for a branch that has none.
+        let prs = data.prs;
+        if (prs?.status === "ok" && !prs.complete && branch && typeof hub.prsOfBranch === "function"
+            && !(prs.data ?? []).some((p) => p.branch === branch)) {
+          const one = await hub.prsOfBranch(root, on, branch);
+          if (one.status === "ok" && one.data.length) prs = { status: "ok", complete: false, data: [...(prs.data ?? []), ...one.data] };
+        }
+        // The answer belongs to the repository and the machine it was asked
+        // about: two machines may have the same path.
+        if (this.root === root && this.on === on && (this.current()?.name ?? null) === branch) {
           // A part that could not be read keeps the last good answer of that part: an empty
           // list is not the same as a failed request, and the old answer is better than
           // neither. The part says which it is.
@@ -634,7 +648,7 @@ export default class GitPanel extends View {
           // The repository is kept when it could not be read: what was known is still true.
           const next = { repo: repo ?? was.repo ?? null };
           for (const name of ["prs", "merged", "runs", "releases"]) {
-            const part = data[name] ?? { status: "error", error: "not read" };
+            const part = (name === "prs" ? prs : data[name]) ?? { status: "error", error: "not read" };
             const empty = name === "runs" || name === "releases" ? {} : [];
             next[name] = part.status === "ok" ? part : { status: "error", error: part.error, data: was[name]?.data ?? empty };
           }
@@ -1215,6 +1229,7 @@ export default class GitPanel extends View {
   // own tab, taken to the address. A new tab is never made here: one pull
   // request keeps one tab, however many times the review is sent.
   async openTab(session, url) {
+    const want = browser.conversationId(url);
     const tab = browser.tabFor(await this.sessionTabs(session), url);
     if (tab) {
       const picked = await exec("chrome-use", [...session, "tab", "select", tab.id], { timeout: 30000 });
@@ -1223,7 +1238,12 @@ export default class GitPanel extends View {
       // fails in a way that looks like an empty page.
       if (picked.code === 0) {
         const alive = await exec("chrome-use", [...session, "get", "url"], { timeout: 30000 });
-        if (alive.code === 0) return;
+        // The tab that was picked must really show this conversation: a tab of
+        // another chat is not the chat of this pull request.
+        if (alive.code === 0) {
+          const got = browser.conversationId(alive.stdout || "");
+          if (!want || got === want) return;
+        }
       }
     }
     // The tab that already shows this address is taken again, so a pull request
@@ -1244,21 +1264,33 @@ export default class GitPanel extends View {
     const sent = await exec("chrome-use", [...session, "press", "Enter", "--selector", COMPOSER], { timeout: 30000 });
     if (sent.code !== 0) throw new Error((sent.stderr || sent.stdout || "ChatGPT did not take the prompt.").trim().slice(0, 400));
     // The composer is empty again: the prompt went to the chat and did not stay
-    // in the box.
-    for (let i = 0; i < 3; i++) {
+    // in the box. The composer is read a few times: it is empty a moment after
+    // Enter only when the page is quick. A composer that cannot be read says
+    // nothing about the send - the prompt is not sent a second time on a
+    // guess.
+    for (let i = 0; i < 5; i++) {
       const left = await this.composerText(session);
-      if (!left) return;
-      await cx.sleep(400);
+      if (left.status === "empty") return;
+      if (left.status === "error") {
+        throw new Error("The composer of ChatGPT could not be read: the prompt was sent, or it was not - look at the chat before you send it again.");
+      }
+      await cx.sleep(500);
     }
     throw new Error("The prompt stayed in the composer: ChatGPT did not send it.");
   }
 
-  // What the composer holds right now: the text that was not sent.
+  // What the composer holds right now: the text that was not sent. A composer
+  // that could not be read is not an empty composer: the three answers are
+  // told apart, because a failed check is not a proof that the box is empty.
   async composerText(session) {
-    const r = await exec("chrome-use", [...session, "eval", "(()=>{const e=document.querySelector('" + COMPOSER + "');return e?e.innerText:''})()"], { timeout: 30000 });
-    if (r.code !== 0) return "";
+    const marker = "!!no-composer!!";
+    const r = await exec("chrome-use", [...session, "eval", "(()=>{const e=document.querySelector('" + COMPOSER + "');return e?e.innerText:'" + marker + "'})()"], { timeout: 30000 });
+    if (r.code !== 0) return { status: "error", text: "" };
     const line = String(r.stdout || "").trim().split("\n").at(-1) || "";
-    try { return String(JSON.parse(line) || "").trim(); } catch { return ""; }
+    let text = "";
+    try { text = String(JSON.parse(line) || "").trim(); } catch { return { status: "error", text: "" }; }
+    if (text === marker) return { status: "error", text: "" };
+    return { status: text ? "text" : "empty", text };
   }
 
   askChatGPT(cx, o = {}) {
@@ -1598,7 +1630,7 @@ export default class GitPanel extends View {
       const list = await hub.mergedOfBranch(root, on, branch);
       // The branch may have changed while the answer was on its way: an old answer
       // does not belong to the branch that is shown now.
-      if (this.merged?.branch !== branch || this.merged?.sha !== sha) return;
+      if (this.merged?.branch !== branch || this.merged?.sha !== sha || this.root !== root || this.on !== on) return;
       this.merged = { branch, sha, pr: hub.mergedOf(list, branch, sha) };
     } catch {
       // The question was not answered: it is asked again later, and no badge is shown.

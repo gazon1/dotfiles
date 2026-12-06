@@ -34,6 +34,9 @@ function panel(calls, o = {}) {
       calls.push([cmd, args]);
       if (o.onCall) await o.onCall(state.mod, cmd, args);
       if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] ChatGPT - https://chatgpt.com/c/${CONV}\n`, stderr: "" };
+      // The composer of the page is read with eval: chrome-use prints the answer of the
+      // expression as JSON, and an empty composer is an empty string.
+      if (args.includes("eval")) return { code: 0, stdout: '""', stderr: "" };
       if (args.includes("url") || args[args.length - 2] === "url") return { code: 0, stdout: "✓ https://chatgpt.com/c/" + CONV, stderr: "" };
       return { code: 0, stdout: "", stderr: "" };
     },
