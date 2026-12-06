@@ -23,6 +23,7 @@ import Confirm from "./confirm.js";
 import Failure from "./failure.js";
 import * as ops from "./ops.js";
 import * as hub from "./hub.js";
+import * as chat from "./chat.js";
 import * as git from "./git.js";
 import * as write from "./write.js";
 import * as checkout from "./checkout.js";
@@ -201,6 +202,8 @@ export default class GitPanel extends View {
         if (typeof text === "string" && text) this.drafts.set(key, { text, revision: 0 });
       }
     } catch {}
+    // The chats of the pull requests, kept: the same review, continued.
+    try { this.chats = JSON.parse(localStorage.getItem("chats") ?? "{}") ?? {}; } catch { this.chats = {}; }
     this.message = "";
     this.input = TextareaState.new({ placeholder: "Commit message" });
     this.input.set_auto_grow(1, 9);
@@ -617,6 +620,7 @@ export default class GitPanel extends View {
         const [repo, data] = await Promise.all([hub.repo(root, on), hub.read(root, on)]);
         if (this.root === root) {
           this.hub = { repo, ...data }; this.hubRoot = root;
+          this.writeChats();
           if (data.ok) this.keepHub(root, on);
           cx.notify();
         }
@@ -1071,7 +1075,65 @@ export default class GitPanel extends View {
     return tpl.replaceAll("{pr}", link).replaceAll("{branch}", h?.name ?? "").replaceAll("<номер текущего gh pr>", link);
   }
 
-  async askChatGPT(cx) {
+  // The chat of this pull request: the same review, continued.
+  chatKey() {
+    const h = this.current();
+    const pr = this.root && h ? this.pullOf(h) : null;
+    return chat.chatKey(this.hub?.repo?.name, pr, h?.name);
+  }
+
+  // The chat of this pull request, while it is worth keeping.
+  savedChat() {
+    const key = this.chatKey();
+    const entry = key ? (this.chats ?? {})[key] : null;
+    if (!entry?.url) return null;
+    return Date.now() - (entry.at ?? 0) <= chat.WEEK ? entry : null;
+  }
+
+  // The chat of this pull request is forgotten: the next review starts a new one.
+  clearChat() {
+    const key = this.chatKey();
+    if (!key || !(this.chats ?? {})[key]) return;
+    const { [key]: gone, ...rest } = this.chats;
+    this.chats = rest;
+    this.writeChats();
+  }
+
+  // Remember the chat of this pull request.
+  saveChat(url) {
+    const key = this.chatKey();
+    if (!key || !url) return;
+    const h = this.current(), pr = this.root && h ? this.pullOf(h) : null;
+    this.chats = { ...(this.chats ?? {}), [key]: { url, at: Date.now(), repo: this.hub?.repo?.name ?? null,
+      pr: pr?.number ?? null, branch: h?.name ?? null } };
+    this.writeChats();
+  }
+
+  // The chats are kept in the browser's own storage. What is older than a week, or belongs
+  // to a pull request that is closed or merged, is forgotten.
+  writeChats() {
+    const pruned = chat.pruneChats(this.chats, {
+      now: Date.now(), repo: this.hub?.repo?.name ?? null,
+      openPrs: this.hub?.prs?.length ? this.hub.prs.map((p) => p.number) : null,
+      branches: this.heads?.length ? [...this.heads.map((b) => b.name), ...(this.remotes ?? []).map((r) => r.name)] : null,
+    });
+    const text = JSON.stringify(pruned);
+    this.chats = pruned;
+    if (text !== localStorage.getItem("chats")) localStorage.setItem("chats", text);
+  }
+
+  // The link of the chat that was just made: the tab's URL, once it has one.
+  async chatUrl(session, cx) {
+    for (let i = 0; i < 3; i++) {
+      const u = await exec("chrome-use", [...session, "get", "url"], { timeout: 30000 });
+      const id = chat.conversationId(u.stdout ?? "");
+      if (id) return `https://chatgpt.com/c/${id}`;
+      await cx.sleep(700);
+    }
+    return null;
+  }
+
+  async askChatGPT(cx, o = {}) {
     if (this.busy) return;
     const text = this.chatgptPrompt();
     this.busy = "chatgpt"; this.note = null; cx.notify();
@@ -1080,10 +1142,24 @@ export default class GitPanel extends View {
       // A session of this worktree's own, and a new tab in it: the review of one worktree
       // must not land in the tab another worktree's review opened.
       const session = ["--session", sessionName(this.root)];
-      const opened = await exec("chrome-use", [...session, "open", "https://chatgpt.com/", "--new-tab"], { timeout: 30000 });
-      if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
-      const r = await exec("chrome-use", [...session, "site", "chatgpt/send", "--new", text], { timeout: 120000 });
-      if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
+      if (o.fresh) this.clearChat();
+      const saved = o.fresh ? null : this.savedChat();
+      if (saved) {
+        // The chat of the last review of this pull request: the review continues there.
+        const opened = await exec("chrome-use", [...session, "open", saved.url, "--new-tab"], { timeout: 30000 });
+        if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
+        const r = await exec("chrome-use", [...session, "site", "chatgpt/send", "--conversation", chat.conversationId(saved.url) ?? saved.url, text], { timeout: 120000 });
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
+        this.saveChat(saved.url);
+      } else {
+        const opened = await exec("chrome-use", [...session, "open", "https://chatgpt.com/", "--new-tab"], { timeout: 30000 });
+        if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
+        const r = await exec("chrome-use", [...session, "site", "chatgpt/send", "--new", text], { timeout: 120000 });
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
+        // The link of the new chat, for the next review of this pull request.
+        const url = await this.chatUrl(session, cx);
+        if (url) this.saveChat(url);
+      }
       this.say("Sent to ChatGPT");
     } catch (e) {
       this.note = { error: String(e?.message ?? e), at: Date.now() };
@@ -1113,7 +1189,9 @@ export default class GitPanel extends View {
           : div().flex_shrink(1).min_w(0).truncate().text_size(11.5).text_color(t.dim).child(name))
         .child(div().flex_1())
         .when(Boolean(this.root), (e) => e
-          .child(this.button(t, "git-chatgpt", ICON("open"), "Send PR review prompt to ChatGPT", (cx) => this.askChatGPT(cx), { spin: this.busy === "chatgpt", off: !this.root }))
+          .child(this.button(t, "git-chatgpt", ICON("open"), this.savedChat() ? `Continue the chat: ${this.savedChat().url}` : "Send PR review prompt to ChatGPT", (cx) => this.askChatGPT(cx), { spin: this.busy === "chatgpt", off: !this.root }))
+          // The saved chat is forgotten: the next review starts a new one.
+          .when(Boolean(this.savedChat()), (e) => e.child(this.button(t, "git-chatgpt-new", CHROME("plus"), "Start a new chat: the saved one is forgotten", (cx) => this.askChatGPT(cx, { fresh: true }), { label: "New chat", spin: this.busy === "chatgpt" })))
           .child(this.button(t, "git-fetch", ICON("fetch"), "Fetch every remote", (cx) => this.ask({ op: "fetch" }, cx), { spin: this.busy === "fetch" }))
           .child(this.button(t, "git-pull", ICON("down"), h?.upstream ? `Pull from ${h.upstream} (fast-forward only)` : "No upstream branch to pull from", (cx) => this.pull(cx),
             { off: !h?.upstream || h.gone, label: st.behind ? String(st.behind) : null, spin: this.busy === "pull" }))

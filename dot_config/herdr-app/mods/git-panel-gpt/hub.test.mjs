@@ -7,6 +7,7 @@ const main = new URL("./main.js", import.meta.url);
 const hubURL = new URL("./hub.js", import.meta.url);
 const { prLink } = functionsFrom(hubURL, {}, ["prLink"]);
 const hub = { prLink };
+const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "conversationId", "pruneChats", "WEEK"]);
 
 test("the link is the pull request's own page", () => {
   assert.equal(prLink({ url: "https://github.com/o/r/pull/7" }, null, "feature/x"), "https://github.com/o/r/pull/7");
@@ -46,19 +47,21 @@ test("without a pull request, the prompt carries the compare link", () => {
 test("each worktree reviews in a browser session of its own, in a new tab", async () => {
   const calls = [];
   const panel = view(main, {
-    hub, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
+    hub, chat, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
     exec: async (cmd, args) => { calls.push([cmd, args]); return { code: 0, stdout: "", stderr: "" }; },
+    localStorage: { getItem: () => null, setItem: () => {} },
   });
   Object.assign(panel, {
     root: "/home/max/.herdr/worktrees/chezmoi/2", heads: [{ name: "feature/x", sha: "abc" }],
     status: { branch: "feature/x" }, remotes: [],
     hub: { repo: { name: "o/r", url: "https://github.com/o/r", defaultBranch: "main" }, prs: [] },
   });
-  await panel.askChatGPT({ notify() {} });
-  assert.equal(calls.length, 2);
+  await panel.askChatGPT({ notify() {}, sleep: async () => {} });
   for (const [cmd, args] of calls) {
     assert.equal(cmd, "chrome-use");
     assert.equal(args.slice(0, 2).join(" "), "--session git-panel-chezmoi-2");
   }
   assert.ok(calls[0][1].includes("--new-tab"));
+  // The link of the chat that was made is read from the tab.
+  assert.ok(calls.some(([, args]) => args.includes("get")));
 });
