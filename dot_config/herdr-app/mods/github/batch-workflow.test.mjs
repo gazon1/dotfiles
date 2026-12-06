@@ -255,7 +255,7 @@ test("two dialogs of the same batch start one agent", async () => {
   const first = await flow.launchAgent(herdr, PLAN, git);
   const second = await flow.launchAgent(herdr, PLAN, git);
   assert.equal(first.state, flow.LAUNCH.REQUESTED);
-  assert.equal(second.state, flow.LAUNCH.REQUESTED);
+  assert.equal(second.state, flow.LAUNCH.UNKNOWN, "the tab is there and no agent is in it: nobody can say what it became");
   assert.equal(state.runs.length, 1, "one launch for one batch");
 });
 
@@ -272,6 +272,31 @@ test("a second dialog does not launch again while Herdr has not shown the space"
   assert.equal(first.state, flow.LAUNCH.REQUESTED);
   assert.equal(second.state, flow.LAUNCH.UNKNOWN, "nothing shows the launch, so nobody can say what it became");
   assert.equal(state.runs.length, 1, "one launch for one batch");
+});
+
+test("the batch's tab without an agent is unknown, not a launch on its way", () => {
+  // Herdr made the space and the tab, but no agent is in the tab. The agent may
+  // still be starting, or it may have failed: nobody can say which, and the
+  // batch must not ask for a second one.
+  const herdr = {
+    spaces: () => [{ id: "s1", folder: PLAN.path, machine: null, tabs: [{ id: "t1", name: PLAN.tab }] }],
+    agents: () => [],
+  };
+  const seen = flow.inspectLaunch(herdr, PLAN);
+  assert.equal(seen.state, flow.LAUNCH.UNKNOWN);
+  assert.equal(seen.agent, null);
+});
+
+test("an agent of another tab with the same name is not the agent of this batch", () => {
+  // The name of a tab is not an identity: somebody else's tab may be named the
+  // same. Only the id of the tab says whose agent it is.
+  const herdr = {
+    spaces: () => [{ id: "s1", folder: PLAN.path, machine: null, tabs: [{ id: "t1", name: PLAN.tab }] }],
+    agents: () => [{ space: "s1", tab: "t9", tab_name: PLAN.tab }],
+  };
+  const seen = flow.inspectLaunch(herdr, PLAN);
+  assert.equal(seen.state, flow.LAUNCH.UNKNOWN, "an agent of another tab is not this batch's agent");
+  assert.equal(seen.agent, null);
 });
 
 test("a space without the batch's tab says nothing about the launch", () => {

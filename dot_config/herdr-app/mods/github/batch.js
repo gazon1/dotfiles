@@ -63,13 +63,14 @@ export const canonicalIssues = (numbers) => [...new Set(numbers)].sort((a, b) =>
 export const repoCanonical = (repository) => ({
   host: String(repository?.host ?? "").trim().toLowerCase(),
   owner: String(repository?.owner ?? "").trim().toLowerCase(),
+  repo: String(repository?.repo ?? "").trim().toLowerCase(),
 });
 
 // The identity of a batch before it is hashed: the repository it is about and
 // its canonical set of issues. Everything the batch owns is derived from it.
 export const identityKey = (repository, numbers) => {
   const repo = repoCanonical(repository);
-  return repo.host + "/" + repo.owner + "#" + canonicalIssues(numbers).join(",");
+  return repo.host + "/" + repo.owner + "/" + repo.repo + "#" + canonicalIssues(numbers).join(",");
 };
 
 // One branch for the whole batch: the first issue, so that a person can read
@@ -81,8 +82,14 @@ export const batchBranch = (numbers, id = "") => {
   return "batch-" + list[0] + "-" + id;
 };
 
-// The work session's name: the issues it is about.
-export const batchName = (numbers) => numbers.map((n) => "#" + n).join(" ");
+// The work session's name: the issues it is about, and the short digest of its
+// identity. The digest is in the name because the name is what Herdr shows: two
+// batches of the same issues in two repositories have the same issues in the
+// name, and only the digest tells them apart.
+export const batchName = (numbers, id = "") => {
+  const issues = numbers.map((n) => "#" + n).join(" ");
+  return id ? issues + " · " + String(id).slice(0, 8) : issues;
+};
 
 // The identity of one batch: the repository it is about and its canonical set of
 // issues. Everything the batch owns is derived from it - the branch, the checkout

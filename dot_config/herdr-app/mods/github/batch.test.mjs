@@ -23,6 +23,8 @@ const ISSUES = [
 // The repository the batch belongs to: the host and the owner/repo of its URLs.
 const REPO = { host: "github.com", owner: "gazon1/dotfiles" };
 const OPTIONS = { host: "github.com", owner: "gazon1", repo: "dotfiles" };
+// The identity of a batch: the host, the owner and the name of the repository.
+const IDENTITY = { host: "github.com", owner: "gazon1", repo: "dotfiles" };
 
 // The hash of the identity: the mod has git make it, the tests have node make it.
 const hash = async (text) => createHash("sha256").update(text).digest("hex");
@@ -144,12 +146,12 @@ test("a URL of another host, a number that is too large, and an http URL are ref
 });
 
 test("the batch identity does not depend on the order of the issues", async () => {
-  const one = await batchIdentity(REPO, [2, 5], hash);
-  const two = await batchIdentity(REPO, [5, 2], hash);
+  const one = await batchIdentity(IDENTITY, [2, 5], hash);
+  const two = await batchIdentity(IDENTITY, [5, 2], hash);
   assert.equal(one.branch, two.branch);
   assert.equal(one.key, two.key);
   assert.deepEqual(one.issues, [2, 5]);
-  assert.equal((await batchIdentity(REPO, [2, 5, 2], hash)).issues.length, 2);
+  assert.equal((await batchIdentity(IDENTITY, [2, 5, 2], hash)).issues.length, 2);
   assert.deepEqual(canonicalIssues([5, 2, 5]), [2, 5]);
 });
 
@@ -161,25 +163,35 @@ test("the batch has one branch and one name", () => {
 });
 
 test("the hash of a batch is a real one, and the same issues in another repository are another batch", async () => {
-  const one = await batchIdentity(REPO, [2, 5], hash);
-  const other = await batchIdentity({ host: "github.com", owner: "someone/else" }, [2, 5], hash);
+  const one = await batchIdentity(IDENTITY, [2, 5], hash);
+  const other = await batchIdentity({ host: "github.com", owner: "someone", repo: "else" }, [2, 5], hash);
   assert.notEqual(one.branch, other.branch, "two repositories never share a branch");
   assert.notEqual(one.id, other.id, "two repositories never share a checkout");
   assert.match(one.id, /^[0-9a-f]{32}$/, "the identity is 128 bits: it owns a checkout and an agent");
 });
 
+test("the same issues in two repositories of one owner are two batches", async () => {
+  // The name of the repository is part of the identity: two repositories of one
+  // owner with the same issue numbers are two batches, with two checkouts.
+  const one = await batchIdentity({ host: "github.com", owner: "gazon1", repo: "sing" }, [2, 5], hash);
+  const other = await batchIdentity({ host: "github.com", owner: "gazon1", repo: "dotfiles" }, [2, 5], hash);
+  assert.notEqual(one.key, other.key, "two repositories have two identities");
+  assert.notEqual(one.id, other.id, "two repositories have two checkouts");
+  assert.notEqual(one.branch, other.branch, "two repositories have two branches");
+});
+
 test("the same repository written in another case is the same batch", async () => {
-  const one = await batchIdentity(REPO, [2, 5], hash);
-  const other = await batchIdentity({ host: "GitHub.com", owner: "Gazon1/Dotfiles" }, [2, 5], hash);
+  const one = await batchIdentity(IDENTITY, [2, 5], hash);
+  const other = await batchIdentity({ host: "GitHub.com", owner: "Gazon1", repo: "Dotfiles" }, [2, 5], hash);
   assert.equal(other.key, one.key);
   assert.equal(other.id, one.id);
   assert.equal(other.branch, one.branch);
 });
 
 test("the identity of the repository and of the issues is in every name of the batch", async () => {
-  const one = await batchIdentity(REPO, [2, 5], hash);
-  const more = await batchIdentity(REPO, [2, 5, 6], hash);
-  const other = await batchIdentity({ host: "github.example.com", owner: "gazon1/dotfiles" }, [2, 5], hash);
+  const one = await batchIdentity(IDENTITY, [2, 5], hash);
+  const more = await batchIdentity(IDENTITY, [2, 5, 6], hash);
+  const other = await batchIdentity({ host: "github.example.com", owner: "gazon1", repo: "dotfiles" }, [2, 5], hash);
   assert.notEqual(one.id, more.id, "another set of issues is another batch");
   assert.notEqual(one.id, other.id, "another repository is another batch");
   assert.notEqual(one.branch, more.branch);
@@ -203,16 +215,16 @@ test("one batch of two issues makes one checkout and one agent", async t => {
   const fx = fixture(t);
   const p = panel(fx);
   // The mod hashes the identity with git: the tests ask git as well.
-  const branch = (await batchIdentity(REPO, [2, 5], async (text) => (await gitApi.hashText(fx.exec, fx.root, "", text)).hash)).branch;
+  const branch = (await batchIdentity(IDENTITY, [2, 5], async (text) => (await gitApi.hashText(fx.exec, fx.root, "", text)).hash)).branch;
   p.batch = [...ISSUES];
   p.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
-  await p.createBatch(true);
+  await p.createBatch(p.cx, true);
   assert.equal(count(fx), 1, "one worktree for the batch");
   assert.ok(existsSync(join(fx.worktrees, "repo", branch)));
   const made = fx.state.runs.filter((s) => s.name === "space.new");
   assert.equal(made.length, 1, "one space for the batch");
   assert.deepEqual(made[0].args.argv, ["claude"]);
-  assert.equal(made[0].args.tab, "#2 #5", "the batch is in the tab's name");
+  assert.match(made[0].args.tab, /^#2 #5 · [0-9a-f]{8}$/, "the batch and its digest are in the tab's name");
   assert.equal(made[0].args.folder, join(fx.worktrees, "repo", branch));
   assert.match(made[0].args.task, /#2 https:\/\/github\.com\/gazon1\/dotfiles\/issues\/2/);
   assert.equal(p.launch.state, "launch-requested", "a launch that was asked for is not a success");
@@ -224,14 +236,14 @@ test("a second dialog of the same batch starts no second agent", async t => {
   const first = panel(fx);
   first.batch = [...ISSUES];
   first.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
-  await first.createBatch(true);
+  await first.createBatch(first.cx, true);
   const second = panel(fx);
   second.batch = [...ISSUES];
   second.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
-  await second.createBatch(true);
+  await second.createBatch(second.cx, true);
   assert.equal(count(fx), 1, "the checkout is reused");
   assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1, "one agent for one batch");
-  assert.equal(second.launch.state, "launch-requested");
+  assert.equal(second.launch.state, "launch-unknown", "the tab is there and no agent is in it: nobody can say what it became");
 });
 
 test("a second dialog starts no second agent while Herdr has not shown the space", async t => {
@@ -239,14 +251,14 @@ test("a second dialog starts no second agent while Herdr has not shown the space
   const first = panel(fx);
   first.batch = [...ISSUES];
   first.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
-  await first.createBatch(true);
+  await first.createBatch(first.cx, true);
   // Herdr has not registered the space yet: the claim in the repository is what
   // keeps the second dialog from asking again.
   fx.state.spaces = [];
   const second = panel(fx);
   second.batch = [...ISSUES];
   second.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
-  await second.createBatch(true);
+  await second.createBatch(second.cx, true);
   assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1, "one agent for one batch");
   assert.equal(second.launch.state, "launch-unknown", "nothing shows the launch, so nobody can say what it became");
 });
@@ -256,12 +268,12 @@ test("a reopened dialog knows that an agent is already there", async t => {
   const first = panel(fx);
   first.batch = [...ISSUES];
   first.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
-  await first.createBatch(true);
+  await first.createBatch(first.cx, true);
   fx.state.agents.push({ space: "s1", tab: "s1-t1", tab_name: "#2 #5" });
   const again = panel(fx);
   again.batch = [...ISSUES];
   again.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
-  await again.createBatch(true);
+  await again.createBatch(again.cx, true);
   assert.equal(again.launch.state, "agent-confirmed", "the state comes from Herdr, not from the dialog");
   assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1);
 });
@@ -271,8 +283,8 @@ test("a retry reuses the checkout and does not start a second agent", async t =>
   const p = panel(fx);
   p.batch = [...ISSUES];
   p.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
-  await p.createBatch(true);
-  await p.createBatch(true);
+  await p.createBatch(p.cx, true);
+  await p.createBatch(p.cx, true);
   assert.equal(count(fx), 1);
   assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1);
 });
@@ -281,7 +293,7 @@ test("a checkout can be made without an agent", async t => {
   const fx = fixture(t);
   const p = panel(fx);
   p.batch = [...ISSUES];
-  await p.createBatch(false);
+  await p.createBatch(p.cx, false);
   assert.equal(count(fx), 1);
   assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 0,
     "a space without the batch's tab would look like a launch that never finished");
@@ -296,7 +308,7 @@ test("a failed checkout keeps the batch and starts no agent", async t => {
     return git(command, args, opts);
   };
   p.batch = [...ISSUES];
-  await assert.rejects(() => p.createBatch(true), /could not create work tree/);
+  await assert.rejects(() => p.createBatch(p.cx, true), /could not create work tree/);
   assert.equal(p.batch.length, 2, "the batch is not lost");
   assert.equal(fx.state.runs.length, 0, "no agent was started");
 });
@@ -305,7 +317,7 @@ test("an issue of another repository is refused", async t => {
   const fx = fixture(t);
   const p = panel(fx);
   p.first = input("https://github.com/other/repo/issues/3");
-  await p.addIssues();
+  await p.addIssues(p.cx);
   assert.match(p.error, /one repository/);
   assert.equal(p.batch.length, 0);
   assert.equal(p.first.value(), "https://github.com/other/repo/issues/3", "the token stays visible");
@@ -315,7 +327,7 @@ test("a token that is not an issue is reported and stays in the field", async t 
   const fx = fixture(t);
   const p = panel(fx);
   p.first = input("https://github.com/gazon1/dotfiles/pull/4");
-  await p.addIssues();
+  await p.addIssues(p.cx);
   assert.match(p.error, /pull\/4/);
   assert.equal(p.batch.length, 0);
   assert.equal(p.first.value(), "https://github.com/gazon1/dotfiles/pull/4");
@@ -325,7 +337,7 @@ test("an issue of this repository is added, and its URL is read", async t => {
   const fx = fixture(t);
   const p = panel(fx);
   p.first = input("https://github.com/gazon1/dotfiles/issues/2");
-  await p.addIssues();
+  await p.addIssues(p.cx);
   assert.equal(p.batch.length, 1);
   assert.equal(p.batch[0].number, 2);
   assert.equal(p.error, "");
@@ -336,9 +348,9 @@ test("the same issue is not in the batch twice", async t => {
   const fx = fixture(t);
   const p = panel(fx);
   p.first = input("2");
-  await p.addIssues();
+  await p.addIssues(p.cx);
   p.first = input("2");
-  await p.addIssues();
+  await p.addIssues(p.cx);
   assert.equal(p.batch.length, 1);
   assert.match(p.error, /already in the batch/);
 });

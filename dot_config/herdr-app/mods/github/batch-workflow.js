@@ -209,9 +209,10 @@ const validate = async (git, plan, head = null) => {
 };
 
 // The space of this batch, if Herdr has one: a space in the batch's checkout,
-// on the batch's machine, that has the batch's tab. A space without that tab is
-// somebody else's space: it says nothing about the launch of this batch, and it
-// must not stop one.
+// on the batch's machine, that has the batch's tab. The name of that tab holds
+// the digest of the batch, so it is not a name anybody else would use. A space
+// without that tab is somebody else's space: it says nothing about the launch of
+// this batch, and it must not stop one.
 export const findSpace = (herdr, plan) => {
   const spaces = herdr.spaces() || [];
   const ours = spaces.filter((s) => (s.folder || "") === plan.path && (s.machine || "") === (plan.machine || ""));
@@ -219,22 +220,27 @@ export const findSpace = (herdr, plan) => {
 };
 
 // What Herdr shows about this batch right now: an agent working in the batch's
-// tab, a launch on its way (the tab is there, the agent is not), or nothing at
-// all. A space of the folder without the batch's tab is nothing: the batch may
-// never have been started there.
+// tab, or the tab of the batch without an agent in it, or nothing at all.
+//
+// The tab without an agent is not a launch that is on its way: the agent may
+// have failed to start, and Herdr says nothing that tells the two apart. That is
+// what unknown is for.
 export const inspectLaunch = (herdr, plan) => {
   const space = findSpace(herdr, plan);
   if (!space) return { state: "", agent: null, space: null };
   const tab = (space.tabs || []).find((t) => t.name === plan.tab) || null;
   const agents = herdr.agents() || [];
-  // The agent of this batch is an agent of the batch's own tab. Another tab's
-  // agent is another agent: a space whose batch tab is not there yet has no
-  // agent of this batch, and must not be taken for one.
-  const agent = agents.find((a) => a.space === space.id && ((tab && a.tab === tab.id) || a.tab_name === plan.tab)) || null;
+  // The agent of this batch is an agent of the batch's own tab, and of that tab
+  // by its own id: another tab's agent is another agent, and an agent of another
+  // tab with the same name is another agent too.
+  const agent = agents.find((a) => a.space === space.id && tab && a.tab === tab.id) || null;
   if (agent) return { state: STATE.AGENT_CONFIRMED, agent, space };
-  // The batch's tab is there, but its agent is not: Herdr has the space and the
-  // agent is still on its way. That is a request, not a confirmation.
-  return { state: STATE.LAUNCH_REQUESTED, agent: null, space };
+  // The tab says an agent is working in it, even when Herdr's list of the agents
+  // does not have it yet.
+  if (tab && tab.status) return { state: STATE.AGENT_CONFIRMED, agent: null, space };
+  // The batch's tab is there and no agent is in it: the launch did not finish,
+  // and nobody can say whether it is still starting or has failed.
+  return { state: STATE.LAUNCH_UNKNOWN, agent: null, space };
 };
 
 // Start the agent of this batch, at most once. run() is the door to Herdr: it
@@ -247,12 +253,18 @@ export const inspectLaunch = (herdr, plan) => {
 // and it is what says that the launch was asked for. Herdr hands out no id for
 // the request, so a dialog that finds nothing but the claim cannot say more
 // than "unknown" - and it must not ask again.
+//
+// The claim is not an exactly-once guarantee. It is a ref of one clone of the
+// repository: another clone, another machine, or a hand-made ref can ask Herdr
+// a second time, and Git and Herdr cannot be made to answer at the same moment.
+// What the claim does say is that one checkout of one repository is asked once.
 export const launchAgent = async (herdr, plan, git) => {
   const seen = inspectLaunch(herdr, plan);
   if (seen.state === STATE.AGENT_CONFIRMED) return { state: STATE.AGENT_CONFIRMED, agent: seen.agent, error: "" };
-  // The batch's tab is there and its agent is not: Herdr has the space and the
-  // agent is on its way. Nothing is asked of it a second time.
-  if (seen.state === STATE.LAUNCH_REQUESTED) return { state: STATE.LAUNCH_REQUESTED, agent: null, error: "" };
+  // The batch's tab is there and no agent is in it: the launch did not finish,
+  // and nobody can say whether it is still starting or has failed. Nothing is
+  // asked of it a second time - a person decides, after looking at Herdr.
+  if (seen.state === STATE.LAUNCH_UNKNOWN) return { state: STATE.LAUNCH_UNKNOWN, agent: null, error: "" };
   // The claim is the memory of the launch: it is made before Herdr is asked, so
   // two dialogs that ask at the same time ask once. A space alone is not a
   // launch of this batch: it may be any space in the checkout's folder.

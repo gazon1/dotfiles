@@ -20,6 +20,10 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 // A batch of issues is read one by one: a hundred of them would be a hundred
 // round trips to GitHub, and nobody works on a hundred issues at once.
 const MAX_ISSUES = 20;
+// How long a launch may stay "asked for" before the dialog stops waiting for
+// Herdr to confirm it. Nothing is started again when the time is up: the claim
+// in the repository stays, and a person decides.
+const LAUNCH_GRACE = 120_000;
 // What the launch state means for the person in front of the dialog.
 const AGENT_LABEL = {
   "agent-confirmed": "Agent working",
@@ -107,6 +111,7 @@ const REVIEW = {
 export default class Github extends View {
   init(_props, cx) {
     const p = props() || {};
+    // The context of init may be held: it outlives the call it came from.
     this.cx = cx;
     this.part = p.part || "panel";
     this.folder = p.folder || null;
@@ -123,7 +128,8 @@ export default class Github extends View {
     this.agents = [];
     this.agent = null;
     // The launch state comes from Herdr, not from a flag: it survives a closed dialog.
-    this.launch = { state: "", key: "" };
+    // "at" is when this copy asked for the agent, so it knows how long it waits.
+    this.launch = { state: "", key: "", at: 0 };
     // The claim of an unconfirmed launch: giving it back is asked for twice.
     this.release = "";
     this.note = "";
@@ -498,7 +504,7 @@ export default class Github extends View {
   onEnter() {
     if (this.busy) return;
     if (this.part === "issue" && !this.issue) this.cx.spawn(() => this.readIssue());
-    else if (this.part === "batch") this.cx.spawn(() => this.addIssues());
+    else if (this.part === "batch") this.cx.spawn(async (cx) => this.addIssues(cx));
     else this.submit();
   }
 
@@ -544,7 +550,7 @@ export default class Github extends View {
   // The issues in the field join the batch. Every token is answered: the ones that
   // are not issues of this repository, and the ones that could not be read, stay
   // in the field instead of being dropped without a word.
-  async addIssues() {
+  async addIssues(cx) {
     // One batch is built by one dialog: two Enter presses must not add the same
     // issue twice.
     if (this.adding) return;
@@ -570,9 +576,17 @@ export default class Github extends View {
           problems.push("#" + ref.number + " is already in the batch.");
           continue;
         }
-        const r = await gh(this.repo.top, ["issue", "view", String(ref.number), "--json", ISSUE_FIELDS], this.on);
+        // The issue is asked for by name: the repository is named, so the answer
+        // is about this repository and not about whatever the checkout is.
+        const r = await gh(this.repo.top, ["issue", "view", String(ref.number), "--repo", this.owner, "--json", ISSUE_FIELDS], this.on);
         if (!r.ok || !r.json) {
           problems.push("#" + ref.number + ": " + (head(r.err) || "could not read the issue."));
+          left.push(ref.token);
+          continue;
+        }
+        // The answer is about the issue that was asked for, in this repository.
+        if (r.json.number !== ref.number || !this.issueOfThisRepo(r.json)) {
+          problems.push("#" + ref.number + ": GitHub answered with something else.");
           left.push(ref.token);
           continue;
         }
@@ -584,8 +598,18 @@ export default class Github extends View {
       this.first.set_value(left.join(" "));
     } finally {
       this.adding = false;
-      this.cx.notify();
+      cx.notify();
     }
+  }
+
+  // Whether an issue GitHub answered with belongs to this repository: its own
+  // address, and its own issue number. A pull request is not an issue.
+  issueOfThisRepo(issue) {
+    const url = String(issue?.url || "");
+    const own = this.repoUrl + "/issues/";
+    if (!this.repoUrl || !url.startsWith(own)) return false;
+    const number = Number(url.slice(own.length));
+    return Number.isSafeInteger(number) && number === issue.number;
   }
 
   // The batch's plan: which checkout it belongs in, and who works in it. The
@@ -595,7 +619,9 @@ export default class Github extends View {
   // moment, not a click.
   async batchPlan(numbers) {
     const git = createGit(exec, this.on);
-    const identity = await batchIdentity({ host: this.repoHost || "", owner: this.owner || "" }, numbers, async (text) => {
+    const identity = await batchIdentity({
+      host: this.repoHost || "", owner: this.repoOwner || "", repo: this.repoName || "",
+    }, numbers, async (text) => {
       const hashed = await git.hashText(this.repo.top, text);
       if (hashed.status !== "ok") throw new Error(hashed.error);
       return hashed.hash;
@@ -607,7 +633,9 @@ export default class Github extends View {
       commonDir: this.repo.common || "",
       base: this.value(this.second) || "HEAD",
       machine: this.on || "",
-      tab: batchName(numbers),
+      // The tab is named after the issues and the digest of the batch: the name
+      // is what Herdr shows, and it has to tell this batch from another one.
+      tab: batchName(numbers, identity.id),
       argv: this.agent ? this.agent.run : [],
       task: batchPrompt(this.owner, this.repoUrl, numbers),
       timeout: 600_000,
@@ -617,17 +645,17 @@ export default class Github extends View {
   // The plan of the issues that are in the dialog. It is made once for a set of
   // issues and kept, because the identity of a batch is a hash of it: the
   // dialog draws the branch as soon as the hash is there.
-  planFor(numbers) {
+  planFor(cx, numbers) {
     const key = numbers.join(",");
     if (this.planKey === key) return this.plan;
     if (this.planWait === key) return null;
     this.planWait = key;
-    this.cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       let plan = null;
       try { plan = await this.batchPlan(numbers); } catch (e) { this.error = msg(e); }
       if (this.planWait !== key) return;
       this.plan = plan; this.planKey = key; this.planWait = null;
-      this.cx.notify();
+      cx.notify();
     });
     return null;
   }
@@ -644,8 +672,11 @@ export default class Github extends View {
   // One checkout for the whole batch, and one agent in it. A checkout that is
   // already there is reused, so a retry after a failed launch does not make a
   // second one. A checkout that belongs to something else stops the flow.
-  async createBatch(withAgent) {
+  async createBatch(cx, withAgent) {
     if (!this.repo) throw new Error("This folder is not a git repository: open one first.");
+    // The batch's checkout must belong to a known repository: a common
+    // directory that could not be read is not an absent one.
+    if (!this.repo.common) throw new Error("Could not read which repository this checkout belongs to.");
     if (!this.batch.length) throw new Error("Add at least one issue to the batch.");
     // The task names the repository and every issue by its URL: both come from GitHub.
     if (!this.owner || !this.repoUrl) throw new Error("Could not read the repository's address from GitHub.");
@@ -669,6 +700,7 @@ export default class Github extends View {
     // and opened again still knows that an agent is already there.
     const state = await launchAgent(this.herdrState(), plan, git);
     this.launch.state = state.state;
+    this.launch.at = state.state === LAUNCH.REQUESTED ? Date.now() : 0;
     if (state.state === LAUNCH.FAILED) throw new Error(state.error || "Herdr did not take the launch.");
     if (state.state === LAUNCH.CONFIRMED) {
       this.note = "An agent is already working in " + tilde(plan.path, this.userHome) + ".";
@@ -689,40 +721,49 @@ export default class Github extends View {
   // Give the claim of the launch back: the person says that Herdr is not
   // working on it and no agent was made. The ref is removed only when it still
   // holds what it held when the person said so.
-  async releaseClaim() {
+  async releaseClaim(cx) {
     if (this.busy) return;
     this.busy = true;
     this.error = "";
-    this.cx.notify();
-    try {
-      const plan = this.plan;
-      const git = createGit(exec, this.on);
-      const ref = launchRef(plan.id);
-      const claim = await git.readRef(plan.repoTop, ref);
-      if (claim.status !== "ok") throw new Error("There is no claim to give back.");
-      const given = await git.deleteRef(plan.repoTop, ref, claim.sha);
-      if (given.status === "taken") throw new Error("The claim was changed while you were looking at it: it was not removed.");
-      if (given.status !== "ok") throw new Error(given.error);
-      this.launch.state = LAUNCH.READY;
-      this.release = "";
-      this.note = "The claim is gone: the agent can be started again.";
-    } catch (e) {
-      this.error = msg(e);
-    }
-    this.busy = false;
-    this.cx.notify();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const plan = this.plan;
+        // Herdr is asked once more, right now: an agent that started while the
+        // person was looking must not get a second one.
+        const seen = inspectLaunch(this.herdrState(), plan);
+        if (seen.state === LAUNCH.CONFIRMED) throw new Error("An agent is working in this checkout now: the claim stays.");
+        const git = createGit(exec, this.on);
+        const ref = launchRef(plan.id);
+        const claim = await git.readRef(plan.repoTop, ref);
+        if (claim.status !== "ok") throw new Error("There is no claim to give back.");
+        const given = await git.deleteRef(plan.repoTop, ref, claim.sha);
+        if (given.status === "taken") throw new Error("The claim was changed while you were looking at it: it was not removed.");
+        if (given.status !== "ok") throw new Error(given.error);
+        this.launch.state = LAUNCH.READY;
+        this.launch.at = 0;
+        this.release = "";
+        this.note = "The claim is gone: the agent can be started again. Close the tab of the batch in Herdr first, if it is still there.";
+      } catch (e) {
+        this.error = msg(e);
+      }
+      this.busy = false;
+      cx.notify();
+    });
   }
 
-  async submitBatch(withAgent) {
+  async submitBatch(cx, withAgent) {
     if (this.busy) return;
     this.busy = true;
     this.error = "";
     this.note = "";
-    this.cx.notify();
-    try { await this.createBatch(withAgent); }
-    catch (e) { this.error = msg(e); }
-    this.busy = false;
-    this.cx.notify();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try { await this.createBatch(cx, withAgent); }
+      catch (e) { this.error = msg(e); }
+      this.busy = false;
+      cx.notify();
+    });
   }
 
   // One issue of the batch: its number, title, state and URL, and the way out of it.
@@ -734,7 +775,7 @@ export default class Github extends View {
         .child(div().flex_none().text_size(10.5).text_color(t.dim).child(issue.state))
         .child(div().id("gh-batch-remove-" + issue.number).flex_none().cursor_pointer().text_size(11).text_color(t.dim)
           .hover((s) => s.text_color(t.foreground))
-          .on_click(() => { this.batch = this.batch.filter((i) => i.number !== issue.number); this.cx.notify(); })
+          .on_click((e, cx) => { this.batch = this.batch.filter((i) => i.number !== issue.number); cx.notify(); })
           .child("✕")))
       .child(div().pl(2).text_size(10.5).text_color(t.dim).child(issue.url));
   }
@@ -745,21 +786,32 @@ export default class Github extends View {
     return h_flex().id("gh-agent-" + agent.key).h(22).px(6).gap(8).items_center().rounded(5).text_size(11.5)
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .when(chosen, (el) => el.bg(t.selected))
-      .on_click(() => { this.agent = agent; this.error = ""; this.cx.notify(); })
+      .on_click((e, cx) => { this.agent = agent; this.error = ""; cx.notify(); })
       .child(div().flex_none().text_color(chosen ? t.foreground : t.dim).child(agent.key))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(agent.name));
   }
 
-  renderBatch(t) {
+  renderBatch(cx, t) {
     const numbers = canonicalIssues(this.batch.map((i) => i.number));
-    const plan = numbers.length && this.repo ? this.planFor(numbers) : null;
+    const plan = numbers.length && this.repo ? this.planFor(cx, numbers) : null;
     // The launch state is Herdr's: a dialog that was closed and opened again
     // still knows that an agent is already working in the checkout.
     if (plan) {
-      if (plan.identity.key !== this.launch.key) this.launch = { state: "", key: plan.identity.key };
+      if (plan.identity.key !== this.launch.key) this.launch = { state: "", key: plan.identity.key, at: 0 };
       try {
         const seen = inspectLaunch(this.herdrState(), plan);
-        if (seen.state) this.launch.state = seen.state;
+        // An agent in the batch's tab is the answer, whatever else happened.
+        if (seen.state === LAUNCH.CONFIRMED) {
+          this.launch.state = seen.state;
+          this.launch.at = 0;
+        } else if (this.launch.state === LAUNCH.REQUESTED && Date.now() - this.launch.at < LAUNCH_GRACE) {
+          // The agent was asked for a moment ago: Herdr may still be making it.
+        } else if (seen.state || this.launch.state === LAUNCH.REQUESTED) {
+          // The tab of the batch is there and no agent is in it, or nobody
+          // confirmed the launch in time. Nothing is started again: a person
+          // decides whether the claim is given back.
+          this.launch.state = LAUNCH.UNKNOWN;
+        }
       } catch (e) {
         // Herdr could not be asked; the last known state stays.
       }
@@ -770,7 +822,7 @@ export default class Github extends View {
     const button = (id, label, action, off) => h_flex().id(id).h(30).px(11).flex_none().items_center().rounded(7).text_size(12)
       .bg(off ? t.raised : t.solid).text_color(off ? t.dim : t.solid_foreground)
       .when(!off, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
-      .on_click(() => { if (!off) action(); })
+      .on_click((e, cx) => { if (!off) action(cx); })
       .child(label);
     return v_flex().id("gh-batch").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .size_full().p(16).gap(10).bg(t.popover).text_size(13)
@@ -790,9 +842,9 @@ export default class Github extends View {
           .child(div().text_size(11.5).text_color(t.foreground).child("Give the claim back?"))
           .child(div().text_size(11).text_color(t.dim).child("Only when no agent is working in this checkout and Herdr is not processing this launch. Otherwise a second agent may start."))
           .child(h_flex().gap(8)
-            .child(button("gh-batch-release-yes", "Give it back", () => this.releaseClaim(), this.busy))
-            .child(button("gh-batch-release-no", "Keep it", () => { this.release = ""; this.cx.notify(); }, false)))
-        : button("gh-batch-release", "Give the claim back", () => { this.release = "ask"; this.cx.notify(); }, false)))
+            .child(button("gh-batch-release-yes", "Give it back", (cx) => this.releaseClaim(cx), this.busy))
+            .child(button("gh-batch-release-no", "Keep it", (cx) => { this.release = ""; cx.notify(); }, false)))
+        : button("gh-batch-release", "Give the claim back", (cx) => { this.release = "ask"; cx.notify(); }, false)))
       .child(v_flex().gap(2)
         .child(div().text_size(11).text_color(t.dim).child("AGENT"))
         .when(!this.agents.length, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("No installed agent was found.")))
@@ -801,10 +853,10 @@ export default class Github extends View {
       .when(Boolean(this.note), (el) => el.child(div().text_size(12).text_color(t.done).child(this.note)))
       .child(h_flex().justify_end().gap(8).text_size(11).text_color(t.dim)
         .when(this.busy, (el) => el.child(div().frames(SPINNER, 90)))
-        .child(button("gh-batch-checkout", "Create worktree", () => this.submitBatch(false), !numbers.length))
+        .child(button("gh-batch-checkout", "Create worktree", (cx) => this.submitBatch(cx, false), !numbers.length))
         // The button stays enabled while the launch is not confirmed: the claim
         // in the repository is what keeps a second agent from being started.
-        .child(button("gh-batch-agent", AGENT_LABEL[state] || "Start agent", () => this.submitBatch(true),
+        .child(button("gh-batch-agent", AGENT_LABEL[state] || "Start agent", (cx) => this.submitBatch(cx, true),
           !numbers.length || !this.agent || state === LAUNCH.CONFIRMED))
         .child(div().child("↵ adds an issue · esc cancel")));
   }
@@ -817,8 +869,8 @@ export default class Github extends View {
       .child(Input.new(input).h(32).px(10).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_color(t.foreground));
   }
 
-  renderDialog(t) {
-    if (this.part === "batch") return this.renderBatch(t);
+  renderDialog(cx, t) {
+    if (this.part === "batch") return this.renderBatch(cx, t);
     const title = { issue: "Worktree from GitHub issue", base: "New worktree", clone: "Workspace from GitHub" }[this.part];
     const detail = {
       issue: "gh issue develop makes the branch, links it to the issue and checks it out.",
@@ -856,10 +908,9 @@ export default class Github extends View {
   }
 
   render(cx) {
-    this.cx = cx;
     const t = theme();
     if (this.part === "panel") return this.renderPanel(t);
-    return this.renderDialog(t);
+    return this.renderDialog(cx, t);
   }
 }
 
