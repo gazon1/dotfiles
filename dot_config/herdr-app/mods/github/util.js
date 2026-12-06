@@ -48,8 +48,12 @@ export const parseRepo = (raw) => {
 // creates one, so a name the mod suggests is a name git can make. Returns "" when git takes
 // the name, and the reason when it does not.
 export const branchProblem = async (exec, name, cwd, on) => {
-  const text = String(name || "").trim();
+  const raw = String(name ?? "");
+  const text = raw.trim();
   if (!text) return "Type a branch name.";
+  // What is checked is what is used: a name with a space around it is not the
+  // name that was typed, and git would not take it either.
+  if (raw !== text) return "A branch name cannot begin or end with a space.";
   let r;
   try {
     r = await exec("git", ["check-ref-format", "--branch", text], { cwd, on });

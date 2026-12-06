@@ -25,3 +25,8 @@ test("an empty name is a missing name", async () => {
   assert.equal(await branchProblem(exec, ""), "Type a branch name.");
   assert.equal(await branchProblem(exec, "   "), "Type a branch name.");
 });
+
+test("a name with a space around it is not the name that is checked", async () => {
+  // What is checked must be what is used: git would be asked for " feature/x ".
+  assert.match(await branchProblem(exec, " feature/x "), /cannot begin or end with a space/);
+});

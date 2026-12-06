@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { view, functionsFrom, events } from "../../../../docs/tests/mod-view.mjs";
 
 const main = new URL("./main.js", import.meta.url);
-const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "chatOf", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
-const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl"]);
+const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "chatOf", "chatOfKey", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
+const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabFor"]);
+const hubApi = functionsFrom(new URL("./hub.js", import.meta.url), {}, ["prLink"]);
 
 function storage() {
   const store = {};
@@ -21,8 +22,8 @@ function storage() {
 
 const panel = (o = {}) => {
   const mod = view(main, {
-    hub: o.hub ?? {}, chat, browser, localStorage: storage(),
-    settings: () => ({}), exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+    hub: { ...hubApi, ...(o.hub ?? {}) }, chat, browser, localStorage: storage(),
+    settings: () => ({}), exec: o.exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })),
   });
   Object.assign(mod, {
     root: "/w", on: null, heads: [], remotes: [], status: { branch: "feature/x" },
@@ -71,4 +72,27 @@ test("an answer about the merged pull request that came back too late is dropped
   open();
   await Promise.all([first, second]);
   assert.equal(mod.merged.branch, "other", "the answer of the branch that is shown now is kept");
+});
+
+test("the review of one pull request goes on in one tab", async () => {
+  const calls = [];
+  const conversation = "6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d";
+  const exec = async (command, args) => {
+    calls.push([command, ...args].join(" "));
+    if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] Review - https://chatgpt.com/c/${conversation}\n`, stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const mod = panel({ exec });
+  mod.heads = [{ name: "feature/x", sha: "abc" }];
+  mod.status = { branch: "feature/x" };
+  mod.hub = { repo: { name: "o/r", url: "https://github.com/o/r" }, prs: { data: [{ branch: "feature/x", number: 7, oid: "abc" }] } };
+  mod.chats = { "o/r#7": { url: `https://chatgpt.com/c/${conversation}`, at: Date.now(), repo: "o/r", pr: 7 } };
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
+  // The same pull request, the same chat, the same tab: a click is not a new tab.
+  assert.ok(!calls.some((c) => c.includes("--new-tab")), "no new tab");
+  assert.ok(calls.some((c) => c.includes("tab select t2")), "the tab that holds the chat is used");
+  assert.ok(calls.some((c) => c.includes(`--conversation ${conversation}`)), "the review goes to the same chat");
+  assert.equal(mod.busy, null, "the button is free again");
 });

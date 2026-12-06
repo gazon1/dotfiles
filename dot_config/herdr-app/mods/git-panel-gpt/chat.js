@@ -32,6 +32,26 @@ export function chatOf(entry) {
   };
 }
 
+// The chat of that key, when the record says so: a key alone proves nothing,
+// the record must name the same repository and the same pull request (or the
+// same branch) as the key does. A record that says otherwise is not this
+// chat, and is not continued.
+export function chatOfKey(entry, key) {
+  const chat = chatOf(entry);
+  if (!chat || !key) return null;
+  const text = String(key);
+  const hash = text.lastIndexOf("#");
+  if (hash > 0) {
+    const number = Number(text.slice(hash + 1));
+    return chat.repo === text.slice(0, hash) && chat.pr === number ? chat : null;
+  }
+  const at = text.lastIndexOf("@");
+  if (at > 0) {
+    return chat.repo === text.slice(0, at) && chat.branch === text.slice(at + 1) ? chat : null;
+  }
+  return null;
+}
+
 // The chats as they are kept: what is a chat survives, and a value that is not what it
 // should be is nothing at all (a damaged store, another program's leftovers).
 export function readChats(storage, key = KEY) {
@@ -73,7 +93,10 @@ export function readGone(storage, key = GONE_KEY) {
   let value = null;
   try { value = JSON.parse(text); } catch { return {}; }
   const out = {};
-  for (const [id, at] of Object.entries(value && typeof value === "object" ? value : {})) {
+  // A store that is not a store (an array, a number, a leftover of another
+  // program) says nothing: there is nothing to remember.
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [id, at] of Object.entries(value)) {
     if (typeof at === "number" && Number.isFinite(at)) out[id] = at;
   }
   return out;

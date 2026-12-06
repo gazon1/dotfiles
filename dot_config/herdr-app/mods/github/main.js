@@ -424,6 +424,9 @@ export default class Github extends View {
   async fromBase() {
     if (!this.repo) throw new Error("This folder is not a git repository: open one first.");
     const branch = this.value(this.first);
+    // The field shows the name that git is asked about: what is checked and
+    // what is made are the same string.
+    this.first.set_value(branch);
     const problem = await branchProblem(exec, branch, this.repo.top, this.on);
     if (problem) throw new Error(problem);
     const base = this.value(this.second) || "HEAD";
@@ -448,6 +451,7 @@ export default class Github extends View {
     if (!number) throw new Error("Type an issue number or its GitHub URL.");
     const branch = this.branch();
     if (!branch) throw new Error("Press Enter on the issue first: it suggests the branch name.");
+    this.third.set_value(branch);
     const problem = await branchProblem(exec, branch, this.repo.top, this.on);
     if (problem) throw new Error(problem);
     const path = this.path(branch);
@@ -585,9 +589,15 @@ export default class Github extends View {
   // The batch's plan: which checkout it belongs in, and who works in it. The
   // identity is the repository and the canonical set of issues, so the same batch
   // always names the same checkout, and two batches of two repositories never
-  // share one.
-  batchPlan(numbers) {
-    const identity = batchIdentity({ host: this.repoHost || "", owner: this.owner || "" }, numbers);
+  // share one. The identity is a hash of all that, and git makes the hash: a
+  // moment, not a click.
+  async batchPlan(numbers) {
+    const git = createGit(exec, this.on);
+    const identity = await batchIdentity({ host: this.repoHost || "", owner: this.owner || "" }, numbers, async (text) => {
+      const hashed = await git.hashText(this.repo.top, text);
+      if (hashed.status !== "ok") throw new Error(hashed.error);
+      return hashed.hash;
+    });
     const branch = identity.branch;
     return {
       identity, id: identity.id, branch, path: this.path(branch),
@@ -600,6 +610,24 @@ export default class Github extends View {
       task: batchPrompt(this.owner, this.repoUrl, numbers),
       timeout: 600_000,
     };
+  }
+
+  // The plan of the issues that are in the dialog. It is made once for a set of
+  // issues and kept, because the identity of a batch is a hash of it: the
+  // dialog draws the branch as soon as the hash is there.
+  planFor(numbers) {
+    const key = numbers.join(",");
+    if (this.planKey === key) return this.plan;
+    if (this.planWait === key) return null;
+    this.planWait = key;
+    this.cx.spawn(async () => {
+      let plan = null;
+      try { plan = await this.batchPlan(numbers); } catch (e) { this.error = msg(e); }
+      if (this.planWait !== key) return;
+      this.plan = plan; this.planKey = key; this.planWait = null;
+      this.cx.notify();
+    });
+    return null;
   }
 
   // What Herdr knows right now: its spaces, its agents, and how to ask for one.
@@ -620,10 +648,11 @@ export default class Github extends View {
     // The task names the repository and every issue by its URL: both come from GitHub.
     if (!this.owner || !this.repoUrl) throw new Error("Could not read the repository's address from GitHub.");
     const numbers = canonicalIssues(this.batch.map((i) => i.number));
-    const plan = this.batchPlan(numbers);
+    const git = createGit(exec, this.on);
+    const plan = await this.batchPlan(numbers);
     const problem = await branchProblem(exec, plan.branch, this.repo.top, this.on);
     if (problem) throw new Error(problem);
-    const made = await resolveWorktree(createGit(exec, this.on), plan);
+    const made = await resolveWorktree(git, plan);
     if (made.status !== "ok") throw new Error(made.error);
     this.launch.state = LAUNCH.READY;
     if (!withAgent) {
@@ -636,7 +665,7 @@ export default class Github extends View {
     if (!this.agent) throw new Error("Choose an agent to start.");
     // The launch state comes from Herdr, not from a flag: a dialog that was closed
     // and opened again still knows that an agent is already there.
-    const state = await launchAgent(this.herdrState(), plan, exec);
+    const state = await launchAgent(this.herdrState(), plan, git);
     this.launch.state = state.state;
     if (state.state === LAUNCH.FAILED) throw new Error(state.error || "Herdr did not take the launch.");
     if (state.state === LAUNCH.CONFIRMED) {
@@ -647,7 +676,7 @@ export default class Github extends View {
       this.note = batchName(numbers) + ": the agent was asked for, Herdr has not confirmed it yet. The claim is kept in the repository, so it is not asked for twice.";
       return;
     }
-    this.note = "The agent was asked for and nothing confirmed it: look at Herdr before trying again. To start a new one, give the claim back: git update-ref -d " + launchRef(plan.id) + ".";
+    this.note = "The agent was asked for and nothing confirmed it. Look at Herdr first: if no agent is working there, the claim can be given back - but only when no launch is being processed, or a second agent may start: git update-ref -d " + launchRef(plan.id) + ".";
   }
 
   async submitBatch(withAgent) {
@@ -689,7 +718,7 @@ export default class Github extends View {
 
   renderBatch(t) {
     const numbers = canonicalIssues(this.batch.map((i) => i.number));
-    const plan = numbers.length && this.repo ? this.batchPlan(numbers) : null;
+    const plan = numbers.length && this.repo ? this.planFor(numbers) : null;
     // The launch state is Herdr's: a dialog that was closed and opened again
     // still knows that an agent is already working in the checkout.
     if (plan) {

@@ -1113,8 +1113,14 @@ export default class GitPanel extends View {
     const entry = which ? (this.chats ?? {})[which] : null;
     if (!entry?.url) return null;
     if (Date.now() - (entry.at ?? 0) > chat.WEEK) return null;
-    const conversation = browser.conversationId(entry.url);
-    return conversation ? { ...entry, url: browser.conversationUrl(conversation), conversation } : null;
+    // The record must be the chat of this key: the repository, and the pull
+    // request (or the branch) it belongs to. A record that says otherwise is
+    // not this chat, and its conversation is not continued.
+    const known = chat.chatOfKey(entry, which);
+    if (!known) return null;
+    const conversation = browser.conversationId(known.url);
+    const url = conversation ? browser.conversationUrl(conversation) : null;
+    return url ? { ...known, url, conversation } : null;
   }
 
   // The chat of this pull request is forgotten: the next review starts a new one.
@@ -1132,8 +1138,11 @@ export default class GitPanel extends View {
   // Remember the chat of this pull request, under the pull request the review was made for.
   saveChat(ctx, url) {
     if (!ctx?.key || !url) return;
-    // A new chat is newer than any deletion of it: the chat is a new one.
-    const at = Math.max(Date.now(), (this.gone?.[ctx.key] ?? 0) + 1);
+    // A new chat is newer than any deletion of it: the chat is a new one. The
+    // deletions of the other copies are read, so that a chat made in the same
+    // moment as a deletion elsewhere is still the newer one.
+    const gone = chat.mergeGone(chat.readGone(localStorage), this.gone);
+    const at = Math.max(Date.now(), (gone?.[ctx.key] ?? 0) + 1);
     this.gone = { ...(this.gone ?? {}) };
     delete this.gone[ctx.key];
     this.chats = { ...(this.chats ?? {}), [ctx.key]: { url, at, repo: ctx.repo ?? null,
@@ -1147,6 +1156,11 @@ export default class GitPanel extends View {
   // not known is not closed.
   writeChats() {
     const prs = this.hub?.prs, merged = this.hub?.merged;
+    // The browser's storage has no compare-and-swap: what is promised here is
+    // that a chat that was cleared stays cleared, even in another copy of the
+    // panel (the deletions are kept and read back). Two copies that write in
+    // the same moment can still lose the newer record: a chat lost that way is
+    // a chat that has to be made again, and no promise is made about it.
     // Another copy of the panel may have saved a chat while this one worked: the chats are
     // read again and put together, and the newer of the two records of a chat wins.
     const together = chat.mergeChats(chat.readChats(localStorage), this.chats);
@@ -1167,12 +1181,12 @@ export default class GitPanel extends View {
         ? [...this.heads.map((b) => b.name), ...(this.remotes ?? []).map((r) => r.branch ?? r.name)]
         : null,
     });
+    const deleted = JSON.stringify(gone);
+    if (deleted !== localStorage.getItem(chat.GONE_KEY)) localStorage.setItem(chat.GONE_KEY, deleted);
     const text = JSON.stringify(pruned);
     this.chats = pruned;
     this.gone = gone;
     if (text !== localStorage.getItem(chat.KEY)) localStorage.setItem(chat.KEY, text);
-    const deleted = JSON.stringify(gone);
-    if (deleted !== localStorage.getItem(chat.GONE_KEY)) localStorage.setItem(chat.GONE_KEY, deleted);
   }
 
   // The link of the chat that was just made: the tab's URL, once it has one.
@@ -1186,7 +1200,26 @@ export default class GitPanel extends View {
     return null;
   }
 
-  async askChatGPT(cx, o = {}) {
+  // The tabs of this session, as the browser knows them.
+  async sessionTabs(session) {
+    const r = await exec("chrome-use", [...session, "tab", "list"], { timeout: 30000 });
+    return r.code === 0 ? browser.parseTabs(r.stdout || "") : [];
+  }
+
+  // The tab of a conversation: the one the session still has, or the session's
+  // own tab, taken to the address. A new tab is never made here: one pull
+  // request keeps one tab, however many times the review is sent.
+  async openTab(session, url) {
+    const tab = browser.tabFor(await this.sessionTabs(session), url);
+    if (tab) {
+      const picked = await exec("chrome-use", [...session, "tab", "select", tab.id], { timeout: 30000 });
+      if (picked.code === 0) return;
+    }
+    const opened = await exec("chrome-use", [...session, "open", url], { timeout: 30000 });
+    if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
+  }
+
+  askChatGPT(cx, o = {}) {
     if (this.busy) return;
     const text = this.chatgptPrompt();
     // The context of this review, fixed before anything is awaited: the branch can change
@@ -1202,37 +1235,42 @@ export default class GitPanel extends View {
       session: browser.sessionName(this.root),
     };
     this.busy = "chatgpt"; this.note = null; cx.notify();
-    try {
-      // shortcut: uses chatgpt/send adapter (opens chatgpt.com, fills prompt, sends). User must be logged in.
-      // A session of this worktree's own, and a new tab in it: the review of one worktree
-      // must not land in the tab another worktree's review opened.
-      const session = ["--session", ctx.session];
-      if (o.fresh) this.clearChat(ctx.key);
-      const saved = o.fresh ? null : this.savedChat(ctx.key);
-      if (saved) {
-        // The chat of the last review of this pull request: the review continues there.
-        const opened = await exec("chrome-use", [...session, "open", saved.url, "--new-tab"], { timeout: 30000 });
-        if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
-        const r = await exec("chrome-use", [...session, "site", "chatgpt/send", "--conversation", saved.conversation, text], { timeout: 120000 });
-        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
-        this.saveChat(ctx, saved.url);
-        this.say("Sent to ChatGPT. The chat link is saved.");
-      } else {
-        const opened = await exec("chrome-use", [...session, "open", "https://chatgpt.com/", "--new-tab"], { timeout: 30000 });
-        if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
-        const r = await exec("chrome-use", [...session, "site", "chatgpt/send", "--new", text], { timeout: 120000 });
-        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
-        // The link of the new chat, for the next review of this pull request. Not having it
-        // is not a failed send: the review is sent, and only the link to continue is lost.
-        const url = await this.chatUrl(session, cx);
-        if (url) { this.saveChat(ctx, url); this.say("Sent to ChatGPT. The chat link is saved."); }
-        else this.say("Sent to ChatGPT, but the link to continue the chat was not saved.");
+    // The browser takes seconds, so the work outlives the click: it runs in a
+    // task. The cx of a click is good for that call only, and holding it across
+    // an await is what makes it stale.
+    cx.spawn(async (cx) => {
+      try {
+        // shortcut: uses chatgpt/send adapter (opens chatgpt.com, fills prompt, sends). User must be logged in.
+        // A session of this worktree's own: the review of one worktree must not
+        // land in the tab another worktree's review opened.
+        const session = ["--session", ctx.session];
+        if (o.fresh) this.clearChat(ctx.key);
+        const saved = o.fresh ? null : this.savedChat(ctx.key);
+        if (saved) {
+          // The chat of the last review of this pull request: the review continues
+          // there, in the tab that already holds it.
+          await this.openTab(session, saved.url);
+          const r = await exec("chrome-use", [...session, "site", "chatgpt/send", "--conversation", saved.conversation, text], { timeout: 120000 });
+          if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
+          this.saveChat(ctx, saved.url);
+          this.say("Sent to ChatGPT. The chat link is saved.");
+        } else {
+          await this.openTab(session, "https://chatgpt.com/");
+          const r = await exec("chrome-use", [...session, "site", "chatgpt/send", "--new", text], { timeout: 120000 });
+          if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
+          // The link of the new chat, for the next review of this pull request. Not having it
+          // is not a failed send: the review is sent, and only the link to continue is lost.
+          const url = await this.chatUrl(session, cx);
+          if (url) { this.saveChat(ctx, url); this.say("Sent to ChatGPT. The chat link is saved."); }
+          else this.say("Sent to ChatGPT, but the link to continue the chat was not saved.");
+        }
+      } catch (e) {
+        this.note = { error: String(e?.message ?? e), at: Date.now() };
       }
-    } catch (e) {
-      this.note = { error: String(e?.message ?? e), at: Date.now() };
-    }
-    this.busy = null;
-    cx.notify();
+      this.busy = null;
+      // The panel may be gone by now; saying so is not worth a second error.
+      try { cx.notify(); } catch {}
+    });
   }
   head(t) {
     const st = this.status, h = this.current(), to = this.pushTarget(), pr = this.root && h ? this.pullOf(h) : null;

@@ -6,8 +6,8 @@ import { view, functionsFrom, events } from "../../../../docs/tests/mod-view.mjs
 
 const main = new URL("./main.js", import.meta.url);
 const chat = functionsFrom(new URL("./chat.js", import.meta.url), {},
-  ["chatKey", "chatOf", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
-const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl"]);
+  ["chatKey", "chatOf", "chatOfKey", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
+const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabFor"]);
 const hub = functionsFrom(new URL("./hub.js", import.meta.url), {}, ["prLink", "mergedOf"]);
 
 // The storage of the browser, for one test.
@@ -23,6 +23,7 @@ function storage() {
 }
 
 // A panel on one pull request, with the calls it makes to the browser recorded.
+const CONV = "6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d";
 function panel(calls, o = {}) {
   const state = {};
   const store = o.storage ?? storage();
@@ -32,7 +33,8 @@ function panel(calls, o = {}) {
     exec: async (cmd, args) => {
       calls.push([cmd, args]);
       if (o.onCall) await o.onCall(state.mod, cmd, args);
-      if (args.includes("url") || args[args.length - 2] === "url") return { code: 0, stdout: "✓ https://chatgpt.com/c/6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d", stderr: "" };
+      if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] ChatGPT - https://chatgpt.com/c/${CONV}\n`, stderr: "" };
+      if (args.includes("url") || args[args.length - 2] === "url") return { code: 0, stdout: "✓ https://chatgpt.com/c/" + CONV, stderr: "" };
       return { code: 0, stdout: "", stderr: "" };
     },
   });
@@ -97,6 +99,18 @@ test("a chat is forgotten when it is a week old, or its pull request is closed",
   assert.equal(Object.keys(chat.pruneChats(chats, { now, repo: "o/r", mergedPrs: [9] })).includes("o/r#9"), false);
 });
 
+test("a store of deletions that is not a store says nothing", () => {
+  const store = storage();
+  store.setItem(chat.GONE_KEY, "[1,2,3]");
+  assert.equal(Object.keys(chat.readGone(store)).length, 0, "an array is not a store of deletions");
+  store.setItem(chat.GONE_KEY, "{not json");
+  assert.equal(Object.keys(chat.readGone(store)).length, 0);
+  store.setItem(chat.GONE_KEY, JSON.stringify({ "o/r#7": 10, "o/r#8": "soon" }));
+  const gone = chat.readGone(store);
+  assert.equal(gone["o/r#7"], 10);
+  assert.equal(gone["o/r#8"], undefined, "a value that is not a time is nothing");
+});
+
 test("an open pull request outside the last sixty keeps its chat", () => {
   const store = storage();
   const mod = panel([], { storage: store });
@@ -113,37 +127,44 @@ test("an open pull request outside the last sixty keeps its chat", () => {
 
 test("the next review of a pull request continues its chat", async () => {
   const calls = [];
-  const mod = panel(calls, { chats: { "o/r#7": { url: "https://chatgpt.com/c/abc-12345", at: Date.now(), repo: "o/r", pr: 7 } } });
-  const { cx } = events();
-  await mod.askChatGPT(cx);
-  assert.equal(calls[0][1].join(" "), ["--session", browser.sessionName("/w"), "open", "https://chatgpt.com/c/abc-12345", "--new-tab"].join(" "));
-  assert.ok(calls[1][1].includes("chatgpt/send"));
-  assert.ok(calls[1][1].includes("--conversation"));
-  assert.ok(calls[1][1].includes("abc-12345"));
-  assert.equal(calls.length, 2);
+  const mod = panel(calls, { chats: { "o/r#7": { url: "https://chatgpt.com/c/" + CONV, at: Date.now(), repo: "o/r", pr: 7 } } });
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
+  // The tab that holds the chat is used: a click is not a new tab.
+  assert.ok(calls[0][1].includes("tab") && calls[0][1].includes("list"), "the tabs of the session are looked at");
+  assert.ok(calls.some(([, args]) => args.includes("select") && args.includes("t2")), "the tab of the chat is taken");
+  assert.ok(!calls.some(([, args]) => args.includes("--new-tab")), "no new tab");
+  const send = calls.find(([, args]) => args.includes("chatgpt/send"));
+  assert.ok(send, "the review is sent");
+  assert.ok(send[1].includes("--conversation"));
+  assert.ok(send[1].includes(CONV));
 });
 
 test("a pull request without a chat gets a new one, and it is remembered", async () => {
   const calls = [];
   const mod = panel(calls);
-  const { cx } = events();
-  await mod.askChatGPT(cx);
-  assert.equal(calls[0][1].join(" "), ["--session", browser.sessionName("/w"), "open", "https://chatgpt.com/", "--new-tab"].join(" "));
-  assert.ok(calls[1][1].includes("--new"));
-  assert.equal(mod.chats["o/r#7"].url, "https://chatgpt.com/c/6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d");
-  assert.equal(JSON.parse(mod.store.getItem(chat.KEY))["o/r#7"].url, "https://chatgpt.com/c/6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d");
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
+  assert.ok(calls.some(([, args]) => args.includes("open") && args.includes("https://chatgpt.com/") && !args.includes("--new-tab")), "the session's own tab is taken");
+  assert.ok(calls.some(([, args]) => args.includes("--new")), "a new chat is started");
+  assert.equal(mod.chats["o/r#7"].url, "https://chatgpt.com/c/" + CONV);
+  assert.equal(JSON.parse(mod.store.getItem(chat.KEY))["o/r#7"].url, "https://chatgpt.com/c/" + CONV);
 });
 
 test("the new chat button starts a new chat, even when one is saved", async () => {
   const calls = [];
   const mod = panel(calls, { chats: { "o/r#7": { url: "https://chatgpt.com/c/abc-12345", at: Date.now(), repo: "o/r", pr: 7 } } });
-  const { cx } = events();
-  await mod.askChatGPT(cx, { fresh: true });
-  assert.equal(calls[0][1].join(" "), ["--session", browser.sessionName("/w"), "open", "https://chatgpt.com/", "--new-tab"].join(" "));
-  assert.ok(calls[1][1].includes("--new"));
-  assert.ok(!calls[1][1].includes("--conversation"));
+  const { cx, settle } = events();
+  mod.askChatGPT(cx, { fresh: true });
+  await settle();
+  assert.ok(calls.some(([, args]) => args.includes("open") && args.includes("https://chatgpt.com/") && !args.includes("--new-tab")));
+  const send = calls.find(([, args]) => args.includes("chatgpt/send"));
+  assert.ok(send[1].includes("--new"));
+  assert.ok(!send[1].includes("--conversation"));
   // The old link is forgotten, the new one is remembered.
-  assert.equal(mod.chats["o/r#7"].url, "https://chatgpt.com/c/6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d");
+  assert.equal(mod.chats["o/r#7"].url, "https://chatgpt.com/c/" + CONV);
 });
 
 test("the review is saved under the pull request it was made for", async () => {
@@ -151,8 +172,9 @@ test("the review is saved under the pull request it was made for", async () => {
   // The branch is changed while the browser works: the chat belongs to the pull request
   // the review was made for.
   const mod = panel(calls, { onCall: (m) => { m.status.branch = "other"; m.heads = [{ name: "other", sha: "def" }]; } });
-  const { cx } = events();
-  await mod.askChatGPT(cx);
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
   assert.ok(mod.chats["o/r#7"]);
   assert.equal(mod.chats["o/r@other"], undefined);
 });
@@ -160,21 +182,35 @@ test("the review is saved under the pull request it was made for", async () => {
 test("a stored link that is not a conversation is not opened", async () => {
   const calls = [];
   const mod = panel(calls, { chats: { "o/r#7": { url: "https://evil.example/c/abc-12345", at: Date.now(), repo: "o/r", pr: 7 } } });
-  const { cx } = events();
-  await mod.askChatGPT(cx);
-  assert.ok(!calls[0][1].includes("evil.example"));
-  assert.ok(calls[0][1].includes("https://chatgpt.com/"));
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
+  assert.ok(!calls.some(([, args]) => args.join(" ").includes("evil.example")));
+  assert.ok(calls.some(([, args]) => args.includes("https://chatgpt.com/")));
+});
+
+test("a record that belongs to another pull request is not continued", async () => {
+  const calls = [];
+  // The record under the key of this pull request says it is another one.
+  const mod = panel(calls, { chats: { "o/r#7": { url: "https://chatgpt.com/c/" + CONV, at: Date.now(), repo: "o/r", pr: 9 } } });
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
+  assert.ok(!calls.some(([, args]) => args.includes("--conversation")), "the chat of another pull request is not continued");
+  assert.ok(calls.some(([, args]) => args.includes("--new")), "a new chat is started");
 });
 
 test("two copies of the panel do not lose each other's chats", async () => {
   const store = storage();
   const one = panel([], { storage: store, repo: "o/r", pr: 7 });
   const two = panel([], { storage: store, repo: "o/x", pr: 3 });
-  const { cx } = events();
-  await one.askChatGPT(cx);
+  const { cx, settle } = events();
+  one.askChatGPT(cx);
+  await settle();
   // The second copy knows nothing of the first one: it reads what is stored.
   two.chats = chat.readChats(store);
-  await two.askChatGPT(cx);
+  two.askChatGPT(cx);
+  await settle();
   const kept = JSON.parse(store.getItem(chat.KEY));
   assert.ok(kept["o/r#7"]);
   assert.ok(kept["o/x#3"]);
@@ -201,6 +237,49 @@ test("a chat that is made again after it was cleared is kept", () => {
   // The new chat is newer than the deletion, even in the same millisecond.
   mod.saveChat({ key: "o/r#7", repo: "o/r", pr: 7 }, "new");
   assert.ok(JSON.parse(store.getItem(chat.KEY))["o/r#7"], "the new chat is a new one");
+});
+
+test("two copies that save the same chat keep the newer one", () => {
+  const store = storage();
+  const one = panel([], { storage: store });
+  const two = panel([], { storage: store });
+  one.saveChat({ key: "o/r#7", repo: "o/r", pr: 7 }, "first");
+  two.saveChat({ key: "o/r#7", repo: "o/r", pr: 7 }, "second");
+  const kept = JSON.parse(store.getItem(chat.KEY));
+  assert.ok(kept["o/r#7"], "the chat is there");
+  // The newer record wins, whichever copy wrote last.
+  const newer = Math.max(one.chats["o/r#7"].at, two.chats["o/r#7"].at);
+  one.writeChats();
+  two.writeChats();
+  assert.equal(one.chats["o/r#7"].at, newer);
+  assert.equal(two.chats["o/r#7"].at, newer);
+  assert.equal(JSON.parse(store.getItem(chat.KEY))["o/r#7"].at, newer, "and it is what is stored");
+});
+
+test("a chat that is cleared in one copy and made again in the other is a new one", () => {
+  const store = storage();
+  const one = panel([], { storage: store, chats: { "o/r#7": { url: "u", at: 10, repo: "o/r", pr: 7 } } });
+  const two = panel([], { storage: store, chats: { "o/r#7": { url: "u", at: 10, repo: "o/r", pr: 7 } } });
+  one.clearChat("o/r#7");
+  // The other copy makes a new chat: it is newer than the deletion.
+  two.saveChat({ key: "o/r#7", repo: "o/r", pr: 7 }, "new");
+  two.writeChats();
+  assert.ok(JSON.parse(store.getItem(chat.KEY))["o/r#7"], "the new chat is a new one");
+  // And the copy that cleared it does not bring the old one back.
+  one.writeChats();
+  const kept = JSON.parse(store.getItem(chat.KEY));
+  assert.equal(kept["o/r#7"].url, "new", "the old chat does not come back");
+});
+
+test("two copies that clear the same chat both forget it", () => {
+  const store = storage();
+  const saved = { "o/r#7": { url: "u", at: 10, repo: "o/r", pr: 7 } };
+  const one = panel([], { storage: store, chats: saved });
+  const two = panel([], { storage: store, chats: saved });
+  one.clearChat("o/r#7");
+  two.clearChat("o/r#7");
+  assert.equal(JSON.parse(store.getItem(chat.KEY))["o/r#7"], undefined);
+  assert.ok(JSON.parse(store.getItem(chat.GONE_KEY))["o/r#7"], "the deletion is kept");
 });
 
 test("the chat of a branch that is only on the remote is kept", () => {

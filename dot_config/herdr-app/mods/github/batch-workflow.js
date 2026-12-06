@@ -1,44 +1,86 @@
 // The batch flow: one checkout and one agent for a set of issues. The git
-// operations, the GitHub lookup and the Herdr calls come in as arguments, so a
-// plain node run can check the steps (workflow.test.mjs). No Herdr imports.
+// operations come in as an argument, so a plain node run can check the steps
+// (batch-workflow.test.mjs). No Herdr imports.
 //
-// The states of a batch, as far as they are known:
-//   worktree-ready    the checkout is there
-//   launch-requested  the launch was asked for; Herdr has not confirmed it
-//   agent-confirmed   Herdr shows an agent working in this checkout
-//   launch-failed     the launch could not be asked for
-//   launch-unknown    the launch was asked for and nobody confirmed it
+// The states of a batch, and what may be done in each of them:
+//   identity-established  the repository and the issues of the batch are known
+//   base-reserved         the commit the batch is made from is written down
+//   branch-created        the branch of the batch is there
+//   worktree-ready        the checkout of the batch is there
+//   launch-claimed        one dialog has the right to ask Herdr for the agent
+//   launch-requested      Herdr was asked; it has not confirmed
+//   agent-confirmed       an agent is working in the checkout
+//   launch-failed         Herdr refused the launch, and nothing was started
+//   launch-unknown        the launch was asked for and nobody confirmed it
+//   conflict              what is there is not what this batch needs; a person decides
+//
+// Every state is kept in the repository itself, so an operation that was
+// interrupted can be repeated: the base is written down before the branch is
+// made, the claim on the launch is made before Herdr is asked.
 
-export const LAUNCH = {
-  READY: "worktree-ready",
-  REQUESTED: "launch-requested",
-  CONFIRMED: "agent-confirmed",
-  FAILED: "launch-failed",
-  UNKNOWN: "launch-unknown",
+export const STATE = {
+  IDENTITY: "identity-established",
+  BASE_RESERVED: "base-reserved",
+  BRANCH_CREATED: "branch-created",
+  WORKTREE_READY: "worktree-ready",
+  LAUNCH_CLAIMED: "launch-claimed",
+  LAUNCH_REQUESTED: "launch-requested",
+  AGENT_CONFIRMED: "agent-confirmed",
+  LAUNCH_FAILED: "launch-failed",
+  LAUNCH_UNKNOWN: "launch-unknown",
+  CONFLICT: "conflict",
 };
 
-// Where a batch keeps what it must not forget: the ref it was made from, and the
-// commit that ref was at. Git's own configuration is the memory of the checkout.
-const baseKey = (id) => "batch." + id + ".base";
-const baseShaKey = (id) => "batch." + id + ".base-sha";
+// The states of the launch, as the dialog shows them.
+export const LAUNCH = {
+  READY: STATE.WORKTREE_READY,
+  REQUESTED: STATE.LAUNCH_REQUESTED,
+  CONFIRMED: STATE.AGENT_CONFIRMED,
+  FAILED: STATE.LAUNCH_FAILED,
+  UNKNOWN: STATE.LAUNCH_UNKNOWN,
+};
 
-// The claim on the launch of a batch: one ref per batch, made once. Two dialogs
-// that ask at the same time: only the one that made the ref asks Herdr.
+// What a batch keeps in the repository: the commit it was made from. The name of
+// the ref carries the version of the record and the digest of the batch's whole
+// identity, so a ref of another batch is not this batch's memory.
+export const batchRef = (id) => "refs/herdr/batches/v1/" + id;
+
+// The claim on the launch: one ref per batch, made once. Two dialogs that ask
+// at the same time: only the one that made the ref asks Herdr.
 export const launchRef = (id) => "refs/herdr/batch-launch/" + id;
 
 // The checkout of a batch: created, reused, or refused. A refusal is a conflict
 // and stops the flow; it is never a reason to go on.
+//
+// The flow may be run again at any time: it reads what is there and continues
+// from it. A race with another dialog is not an error, it is one more turn.
 export const resolveWorktree = async (git, plan) => {
+  for (let turn = 0; turn < 3; turn++) {
+    const out = await resolveOnce(git, plan);
+    if (out.status !== "retry") return out;
+  }
+  return { status: "error", error: "The state of the batch kept changing. Try again." };
+};
+
+const resolveOnce = async (git, plan) => {
   const listed = await git.worktrees(plan.repoTop);
   if (listed.status !== "ok") {
     return { status: "error", error: "Could not read the worktrees: " + listed.error };
   }
-  // A checkout of this branch is this batch's checkout, wherever it stands.
+  // The commit the batch was made from: the only proof of where it came from.
+  const meta = await git.readRef(plan.repoTop, batchRef(plan.id));
+  if (meta.status === "error") return { status: "error", error: meta.error };
+  const branch = await git.branchExists(plan.repoTop, plan.branch);
+  if (branch.status !== "ok") return { status: "error", error: branch.error };
+
   const held = listed.list.find((w) => w.branch === plan.branch);
   if (held) {
+    // The checkout of this batch is there. It is reused, but only when it is
+    // still this batch's: this repository, this path, this branch, and a branch
+    // that still holds the commit it was made from.
     const check = await git.inspectCheckout(held.path);
     if (check.status !== "ok") return { status: "error", error: check.error };
-    if (!check.exists || check.branch !== plan.branch) {
+    if (check.branch !== plan.branch) {
       return { status: "conflict", error: plan.branch + " is checked out at " + held.path + ", but that checkout is not on it." };
     }
     if (plan.commonDir && check.common !== plan.commonDir) {
@@ -47,81 +89,96 @@ export const resolveWorktree = async (git, plan) => {
     if (held.path !== plan.path) {
       return { status: "conflict", error: "the checkout of " + plan.branch + " is at " + held.path + ", not " + plan.path + "." };
     }
-    // The checkout is reused only when it is still this batch's: its base must
-    // not have changed while nobody was looking.
-    const base = await sameBase(git, plan);
+    const head = await git.resolveRef(plan.repoTop, "refs/heads/" + plan.branch);
+    if (head.status !== "ok") return { status: "error", error: head.error };
+    const base = await knownBase(git, plan, meta, head.sha);
     if (base.status !== "ok") return base;
     const made = await validate(git, plan);
     if (made.status !== "ok") return made;
-    return { status: "ok", path: held.path, reused: true };
+    return { status: "ok", state: STATE.WORKTREE_READY, path: held.path, reused: true, baseSha: meta.sha };
   }
-  // The path may hold something else entirely: another repository's checkout, or
-  // another branch of this one. Neither is this batch's checkout.
-  const at = await git.inspectCheckout(plan.path);
-  if (at.status !== "ok") return { status: "error", error: at.error };
-  if (at.exists) {
-    if (!at.common) return { status: "conflict", error: plan.path + " is taken and is not a checkout." };
-    if (plan.commonDir && at.common !== plan.commonDir) {
-      return { status: "conflict", error: plan.path + " holds a checkout of another repository." };
-    }
-    return { status: "conflict", error: plan.path + " holds another checkout of this repository, not this batch's." };
-  }
-  const exists = await git.branchExists(plan.repoTop, plan.branch);
-  if (exists.status !== "ok") return { status: "error", error: exists.error };
-  if (exists.exists) {
-    // An existing branch continues this batch: where it comes from must be known,
-    // and it must not change silently.
-    const base = await sameBase(git, plan);
+
+  if (branch.exists) {
+    // The branch is there and the checkout is not: the branch continues the
+    // batch, and only the checkout is missing.
+    const head = await git.resolveRef(plan.repoTop, "refs/heads/" + plan.branch);
+    if (head.status !== "ok") return { status: "error", error: head.error };
+    const base = await knownBase(git, plan, meta, head.sha);
     if (base.status !== "ok") return base;
     const made = await git.addWorktree(plan.repoTop, { path: plan.path, branch: plan.branch, base: null, timeout: plan.timeout });
     if (made.status !== "ok") return { status: "error", error: made.error };
     const check = await validate(git, plan);
     if (check.status !== "ok") return check;
-    return { status: "ok", path: plan.path, reused: false };
+    return { status: "ok", state: STATE.WORKTREE_READY, path: plan.path, reused: false, baseSha: meta.sha };
   }
-  const base = await git.resolveRef(plan.repoTop, plan.base);
+
+  // The path may hold another checkout of this repository: that is not this
+  // batch's checkout.
+  const at = listed.list.find((w) => w.path === plan.path);
+  if (at) {
+    return { status: "conflict", error: plan.path + " holds another checkout of this repository, not this batch's." };
+  }
+
+  // The base of the batch: the commit it is made from. It is written down
+  // before the branch is made, so that an interrupted run can be repeated.
+  let base = meta;
   if (base.status === "absent") {
-    return { status: "error", error: plan.base + " is not a commit here. Run git fetch, then pick another ref." };
+    const now = await git.resolveRef(plan.repoTop, plan.base);
+    if (now.status === "absent") {
+      return { status: "error", error: plan.base + " is not a commit here. Run git fetch, then pick another ref." };
+    }
+    if (now.status !== "ok") return { status: "error", error: now.error };
+    // Git compares and swaps: two dialogs cannot both write the base down.
+    const reserved = await git.createRef(plan.repoTop, batchRef(plan.id), now.sha);
+    if (reserved.status === "error") return { status: "error", error: reserved.error };
+    if (reserved.status === "taken") return { status: "retry" };
+    base = { status: "ok", sha: now.sha, error: "" };
   }
-  if (base.status !== "ok") return { status: "error", error: base.error };
-  // The checkout is made from the commit that was checked, not from the name of
-  // the ref: the ref may move between the check and the worktree.
+  // The base may have moved forward, but the commit of the batch is the one
+  // that was written down.
+  const known = await knownBase(git, plan, base, base.sha);
+  if (known.status !== "ok") return known;
+
   const made = await git.addWorktree(plan.repoTop, { path: plan.path, branch: plan.branch, base: base.sha, timeout: plan.timeout });
-  if (made.status !== "ok") return { status: "error", error: made.error };
-  const wrote = await git.writeConfig(plan.repoTop, baseKey(plan.id), plan.base);
-  if (wrote.status !== "ok") return { status: "error", error: wrote.error };
-  const sha = await git.writeConfig(plan.repoTop, baseShaKey(plan.id), base.sha);
-  if (sha.status !== "ok") return { status: "error", error: sha.error };
+  if (made.status !== "ok") {
+    // Another dialog may have made the same branch at the same time: then the
+    // branch is there and only the checkout is missing.
+    const again = await git.branchExists(plan.repoTop, plan.branch);
+    if (again.status === "ok" && again.exists) return { status: "retry" };
+    return { status: "error", error: made.error };
+  }
   const check = await validate(git, plan, base.sha);
   if (check.status !== "ok") return check;
-  return { status: "ok", path: plan.path, reused: false, baseSha: base.sha };
+  return { status: "ok", state: STATE.WORKTREE_READY, path: plan.path, reused: false, baseSha: base.sha };
 };
 
 // The base of an existing branch: it must be known, and it must not have changed.
-// The branch continues the batch when it was made from the same ref, and that ref
-// still holds the commit it was made from (a ref that only moved forward is the
-// same base; a rewritten one is not).
-const sameBase = async (git, plan) => {
-  const ref = await git.readConfig(plan.repoTop, baseKey(plan.id));
-  if (ref.status === "error") return { status: "error", error: ref.error };
-  if (ref.status === "absent") {
+// The commit the branch was made from has to be in the branch still, and in the
+// base ref as it is now: a ref that only moved forward is the same base, a
+// rewritten one is not.
+const knownBase = async (git, plan, meta, head) => {
+  if (meta.status === "absent") {
     return { status: "conflict", error: plan.branch + " already exists, and nothing says what it was made from: it cannot continue this batch." };
   }
-  const sha = await git.readConfig(plan.repoTop, baseShaKey(plan.id));
-  if (sha.status === "error") return { status: "error", error: sha.error };
-  if (sha.status === "absent") {
-    return { status: "conflict", error: plan.branch + " already exists, and the commit it was made from is not known: it cannot continue this batch." };
+  const commit = await git.resolveRef(plan.repoTop, meta.sha);
+  if (commit.status === "absent") {
+    return { status: "conflict", error: "the commit " + plan.branch + " was made from is not in this repository any more." };
   }
-  if (ref.value !== plan.base) {
-    return { status: "conflict", error: plan.branch + " was made from " + ref.value + ", not from " + plan.base + "." };
-  }
+  if (commit.status !== "ok") return { status: "error", error: commit.error };
   const now = await git.resolveRef(plan.repoTop, plan.base);
-  if (now.status === "absent") return { status: "error", error: plan.base + " is not a commit here." };
+  if (now.status === "absent") {
+    return { status: "error", error: plan.base + " is not a commit here. Run git fetch, then pick another ref." };
+  }
   if (now.status !== "ok") return { status: "error", error: now.error };
-  const anc = await git.isAncestor(plan.repoTop, sha.value, now.sha);
+  const anc = await git.isAncestor(plan.repoTop, meta.sha, now.sha);
   if (anc.status !== "ok") return { status: "error", error: anc.error };
   if (!anc.yes) {
-    return { status: "conflict", error: plan.base + " was rewritten: the commit " + plan.branch + " was made from is not in it any more." };
+    return { status: "conflict", error: plan.base + " was rewritten, or it is another base: the commit " + plan.branch + " was made from is not in it." };
+  }
+  const inBranch = await git.isAncestor(plan.repoTop, meta.sha, head);
+  if (inBranch.status !== "ok") return { status: "error", error: inBranch.error };
+  if (!inBranch.yes) {
+    return { status: "conflict", error: plan.branch + " was rewritten: the commit it was made from is not in it any more." };
   }
   return { status: "ok" };
 };
@@ -132,7 +189,6 @@ const sameBase = async (git, plan) => {
 const validate = async (git, plan, head = null) => {
   const check = await git.inspectCheckout(plan.path);
   if (check.status !== "ok") return { status: "error", error: check.error };
-  if (!check.exists) return { status: "error", error: "git made " + plan.path + ", but there is no checkout there." };
   if (check.top && check.top !== plan.path) {
     return { status: "error", error: "git made " + plan.path + ", but the checkout there is " + check.top + "." };
   }
@@ -166,54 +222,64 @@ export const inspectLaunch = (herdr, plan) => {
   if (!space) return { state: "", agent: null, space: null };
   const tab = (space.tabs || []).find((t) => t.name === plan.tab) || null;
   const agents = herdr.agents() || [];
-  const agent = agents.find((a) => a.space === space.id && (!tab || a.tab === tab.id || a.tab_name === plan.tab)) || null;
-  if (agent) return { state: LAUNCH.CONFIRMED, agent, space };
+  // The agent of this batch is an agent of the batch's own tab. Another tab's
+  // agent is another agent: a space whose batch tab is not there yet has no
+  // agent of this batch, and must not be taken for one.
+  const agent = agents.find((a) => a.space === space.id && ((tab && a.tab === tab.id) || a.tab_name === plan.tab)) || null;
+  if (agent) return { state: STATE.AGENT_CONFIRMED, agent, space };
   // A space without its tab is a launch that did not finish, not the absence of one.
-  return { state: LAUNCH.REQUESTED, agent: null, space };
+  return { state: STATE.LAUNCH_REQUESTED, agent: null, space };
 };
 
-// Start the agent of this batch, at most once. run() is fire-and-forget: a launch
-// that was asked for is a request, never a confirmation. The claim on the launch
-// is kept in the repository, so a second dialog - or a second copy of the app -
-// asks Herdr only when the first one did not.
-export const launchAgent = async (herdr, plan, exec) => {
+// Start the agent of this batch, at most once. run() is the door to Herdr: it
+// throws when the command was not taken, and that is the only proof that nothing
+// was started. A launch that was asked for is a request, never a confirmation.
+// The claim on the launch is kept in the repository, so a second dialog - or a
+// second copy of the app - asks Herdr only when the first one did not.
+export const launchAgent = async (herdr, plan, git) => {
   const seen = inspectLaunch(herdr, plan);
-  if (seen.state === LAUNCH.CONFIRMED) return { state: LAUNCH.CONFIRMED, agent: seen.agent, error: "" };
+  if (seen.state === STATE.AGENT_CONFIRMED) return { state: STATE.AGENT_CONFIRMED, agent: seen.agent, error: "" };
+  // A space of this checkout is a launch that is on its way: Herdr may not have
+  // given it its tab yet. Nothing is asked of it a second time.
+  if (seen.space) return { state: STATE.LAUNCH_REQUESTED, agent: null, error: "" };
   // The claim is the memory of the launch: it is made before Herdr is asked, so
   // two dialogs that ask at the same time ask once. A space alone is not a
   // launch of this batch: it may be any space in the checkout's folder.
-  const claim = await claimLaunch(exec, plan);
-  if (claim.status === "error") return { state: LAUNCH.UNKNOWN, agent: null, error: claim.error };
+  const claim = await claimLaunch(git, plan);
+  if (claim.status === "error") return { state: STATE.LAUNCH_UNKNOWN, agent: null, error: claim.error };
   if (claim.status === "taken") {
     // The launch was asked for already. The space shows it on its way; when
     // nothing shows it, nobody can say what became of it.
-    if (seen.space) return { state: LAUNCH.REQUESTED, agent: null, error: "" };
-    return { state: LAUNCH.UNKNOWN, agent: null, error: "" };
+    return { state: STATE.LAUNCH_UNKNOWN, agent: null, error: "" };
   }
   try {
-    herdr.run("space.new", { folder: plan.path, machine: plan.machine || "", tab: plan.tab, argv: plan.argv, task: plan.task });
+    const answer = herdr.run("space.new", { folder: plan.path, machine: plan.machine || "", tab: plan.tab, argv: plan.argv, task: plan.task });
+    // Should Herdr ever answer with a promise, a refusal after the fact is not a
+    // proof that nothing was started: the claim stays, and the state is unknown.
+    if (answer && typeof answer.then === "function") answer.then(() => {}, () => {});
   } catch (e) {
-    await releaseLaunch(exec, plan);
-    return { state: LAUNCH.FAILED, agent: null, error: String(e && e.message ? e.message : e) };
+    // The command was not taken: nothing was started, and the claim is given back.
+    const given = await releaseLaunch(git, plan, claim.sha);
+    // The claim is still there: nobody may ask for a launch a second time, and
+    // nothing says what became of this one.
+    if (given.status !== "ok") return { state: STATE.LAUNCH_UNKNOWN, agent: null, error: given.error };
+    return { state: STATE.LAUNCH_FAILED, agent: null, error: String(e && e.message ? e.message : e) };
   }
-  return { state: LAUNCH.REQUESTED, agent: null, error: "" };
+  return { state: STATE.LAUNCH_REQUESTED, agent: null, error: "" };
 };
 
 // The claim itself: git makes the ref once, and says so when it is already there.
-const claimLaunch = async (exec, plan) => {
+const claimLaunch = async (git, plan) => {
   const ref = launchRef(plan.id);
-  const head = await exec("git", ["rev-parse", "HEAD"], { cwd: plan.path, on: plan.machine || undefined });
-  const sha = String((head && head.stdout) || "").trim();
-  if (!sha) return { status: "error", ref, error: "git could not read the commit of " + plan.path };
-  // The ref must not exist yet: git says so when it is already there.
-  const made = await exec("git", ["update-ref", ref, sha, "0".repeat(40)], { cwd: plan.repoTop, on: plan.machine || undefined });
-  if (made && made.code === 0) return { status: "ok", ref };
-  const stderr = String((made && made.stderr) || "");
-  if (/already exists/i.test(stderr)) return { status: "taken", ref };
-  return { status: "error", ref, error: stderr || "git could not keep the claim on the launch" };
+  const head = await git.headSha(plan.path);
+  if (head.status !== "ok") return { status: "error", ref, sha: "", error: head.error };
+  const made = await git.createRef(plan.repoTop, ref, head.sha);
+  if (made.status === "ok") return { status: "ok", ref, sha: head.sha };
+  if (made.status === "taken") return { status: "taken", ref, sha: "", error: "" };
+  return { status: "error", ref, sha: "", error: made.error };
 };
 
 // The claim is given back when Herdr did not take the launch at all.
-const releaseLaunch = async (exec, plan) => {
-  await exec("git", ["update-ref", "-d", launchRef(plan.id)], { cwd: plan.repoTop, on: plan.machine || undefined });
+const releaseLaunch = async (git, plan, sha) => {
+  return git.deleteRef(plan.repoTop, launchRef(plan.id), sha);
 };

@@ -1,16 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { events, functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
-import { parseRefs, batchBranch, batchName, batchPrompt, batchIdentity, canonicalIssues, sha256 } from "./batch.js";
+import { parseRefs, batchBranch, batchName, batchPrompt, batchIdentity, canonicalIssues } from "./batch.js";
 
 const source = name => new URL("./" + name, import.meta.url);
 const util = functionsFrom(source("util.js"), {}, ["msg", "head", "tilde", "ago", "slug", "branchName", "issueNumber", "parseRepo", "branchProblem"]);
-const batch = functionsFrom(source("batch.js"), {}, ["parseRefs", "batchBranch", "batchName", "batchPrompt", "batchIdentity", "canonicalIssues", "sha256"]);
-const gitApi = functionsFrom(source("git-worktree.js"), {}, ["createGit"]);
+const batch = functionsFrom(source("batch.js"), { URL }, ["parseRefs", "batchBranch", "batchName", "batchPrompt", "batchIdentity", "canonicalIssues"]);
+const gitApi = functionsFrom(source("git-worktree.js"), {}, ["createGit", "hashText"]);
 const flow = functionsFrom(source("batch-workflow.js"), {}, ["launchAgent", "inspectLaunch", "resolveWorktree", "launchRef", "LAUNCH"]);
 
 // The issues of one batch, as the dialog holds them.
@@ -22,6 +23,9 @@ const ISSUES = [
 // The repository the batch belongs to: the host and the owner/repo of its URLs.
 const REPO = { host: "github.com", owner: "gazon1/dotfiles" };
 const OPTIONS = { host: "github.com", owner: "gazon1", repo: "dotfiles" };
+
+// The hash of the identity: the mod has git make it, the tests have node make it.
+const hash = async (text) => createHash("sha256").update(text).digest("hex");
 
 // A field of the dialog: it holds what was typed, and what was put back into it.
 const input = (text = "") => {
@@ -65,6 +69,7 @@ function panel(fx, agents = [{ key: "claude", name: "Claude Code", run: ["claude
   const { cx } = events();
   const host = {
     ...util, ...batch, ...gitApi, ...flow,
+    URL,
     View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}),
     Input: () => ({}), InputState: { new: () => input() },
     Scrollbar: { vertical: () => ({}) },
@@ -138,29 +143,49 @@ test("a URL of another host, a number that is too large, and an http URL are ref
   assert.match(plain.invalid[0].reason, /only https/);
 });
 
-test("the batch identity does not depend on the order of the issues", () => {
-  const one = batchIdentity(REPO, [2, 5]);
-  const two = batchIdentity(REPO, [5, 2]);
+test("the batch identity does not depend on the order of the issues", async () => {
+  const one = await batchIdentity(REPO, [2, 5], hash);
+  const two = await batchIdentity(REPO, [5, 2], hash);
   assert.equal(one.branch, two.branch);
   assert.equal(one.key, two.key);
   assert.deepEqual(one.issues, [2, 5]);
-  assert.equal(batchIdentity(REPO, [2, 5, 2]).issues.length, 2);
+  assert.equal((await batchIdentity(REPO, [2, 5, 2], hash)).issues.length, 2);
   assert.deepEqual(canonicalIssues([5, 2, 5]), [2, 5]);
 });
 
 test("the batch has one branch and one name", () => {
-  assert.match(batchBranch([2, 5], "github.com/gazon1/dotfiles#2,5"), /^batch-2-5-[0-9a-f]{12}$/);
+  assert.match(batchBranch([2, 5], "a".repeat(32)), /^batch-2-[0-9a-f]{32}$/);
   assert.equal(batchName([2, 5]), "#2 #5");
-  assert.ok(batchBranch([1, 2, 3, 4, 5]).length <= 40, "the branch name stays short");
+  assert.ok(batchBranch([1, 2, 3, 4, 5], "a".repeat(32)).length <= 50, "the branch name stays short");
+  assert.equal(batchBranch([], "a".repeat(32)), "", "a batch without issues has no branch");
 });
 
-test("the hash of a batch is a real one, and the same issues in another repository are another batch", () => {
-  assert.equal(sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-  const one = batchIdentity(REPO, [2, 5]);
-  const other = batchIdentity({ host: "github.com", owner: "someone/else" }, [2, 5]);
+test("the hash of a batch is a real one, and the same issues in another repository are another batch", async () => {
+  const one = await batchIdentity(REPO, [2, 5], hash);
+  const other = await batchIdentity({ host: "github.com", owner: "someone/else" }, [2, 5], hash);
   assert.notEqual(one.branch, other.branch, "two repositories never share a branch");
   assert.notEqual(one.id, other.id, "two repositories never share a checkout");
-  assert.match(one.id, /^[0-9a-f]{12}$/);
+  assert.match(one.id, /^[0-9a-f]{32}$/, "the identity is 128 bits: it owns a checkout and an agent");
+});
+
+test("the same repository written in another case is the same batch", async () => {
+  const one = await batchIdentity(REPO, [2, 5], hash);
+  const other = await batchIdentity({ host: "GitHub.com", owner: "Gazon1/Dotfiles" }, [2, 5], hash);
+  assert.equal(other.key, one.key);
+  assert.equal(other.id, one.id);
+  assert.equal(other.branch, one.branch);
+});
+
+test("the identity of the repository and of the issues is in every name of the batch", async () => {
+  const one = await batchIdentity(REPO, [2, 5], hash);
+  const more = await batchIdentity(REPO, [2, 5, 6], hash);
+  const other = await batchIdentity({ host: "github.example.com", owner: "gazon1/dotfiles" }, [2, 5], hash);
+  assert.notEqual(one.id, more.id, "another set of issues is another batch");
+  assert.notEqual(one.id, other.id, "another repository is another batch");
+  assert.notEqual(one.branch, more.branch);
+  assert.notEqual(one.branch, other.branch);
+  assert.ok(one.key.includes("github.com/gazon1/dotfiles"), "the key says which repository it is");
+  assert.ok(one.key.includes("2,5"), "the key says which issues it is");
 });
 
 test("the task carries every issue reference once, and no issue text", () => {
@@ -177,7 +202,8 @@ test("the task carries every issue reference once, and no issue text", () => {
 test("one batch of two issues makes one checkout and one agent", async t => {
   const fx = fixture(t);
   const p = panel(fx);
-  const branch = batchIdentity(REPO, [2, 5]).branch;
+  // The mod hashes the identity with git: the tests ask git as well.
+  const branch = (await batchIdentity(REPO, [2, 5], async (text) => (await gitApi.hashText(fx.exec, fx.root, "", text)).hash)).branch;
   p.batch = [...ISSUES];
   p.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
   await p.createBatch(true);

@@ -2,12 +2,12 @@
 // of a branch only when it can be proven, and a link to what is to be reviewed.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { view, functionsFrom } from "../../../../docs/tests/mod-view.mjs";
+import { view, functionsFrom, events } from "../../../../docs/tests/mod-view.mjs";
 
 const main = new URL("./main.js", import.meta.url);
 const hubURL = new URL("./hub.js", import.meta.url);
-const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "readChats", "mergeChats", "pruneChats", "WEEK", "KEY"]);
-const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl"]);
+const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "chatOfKey", "readChats", "mergeChats", "pruneChats", "WEEK", "KEY"]);
+const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabFor"]);
 
 // gh, as the tests answer it: the merged pull request of "feature/x" is the one of "abc".
 const MERGED = { number: 12, title: "Add the thing", url: "https://github.com/o/r/pull/12",
@@ -37,6 +37,21 @@ test("the comparison is a link only when the branch is on GitHub", () => {
 test("with neither a link nor a branch, the number is said", () => {
   assert.equal(hub.prLink({ number: 7 }, null, null), "#7");
   assert.equal(hub.prLink(null, null, "feature/x"), "branch feature/x");
+});
+
+test("the repository of a run is read from its own address, also on Enterprise", () => {
+  const runRepo = functionsFrom(hubURL, { exec, URL }, ["runRepo"]).runRepo;
+  assert.equal(runRepo({ id: 42, url: "https://github.com/o/r/actions/runs/42" }, "https://github.com/o/r"),
+    "github.com/o/r");
+  // An Enterprise host of its own is read the same way as github.com.
+  assert.equal(runRepo({ id: 42, url: "https://github.example.com/o/r/actions/runs/42" }, "https://github.example.com/o/r"),
+    "github.example.com/o/r");
+  // Another host, another run, and a link that is not a run: none of them is this one.
+  assert.equal(runRepo({ id: 42, url: "https://github.com/o/r/actions/runs/42" }, "https://github.example.com/o/r"), null);
+  assert.equal(runRepo({ id: 42, url: "https://github.com/o/r/actions/runs/43" }, "https://github.com/o/r"), null);
+  assert.equal(runRepo({ id: 42, url: "https://github.com/o/r/actions/runs/42/attempts/1" }, "https://github.com/o/r"), null);
+  assert.equal(runRepo({ id: 42, url: "https://evil.example/o/r/actions/runs/42" }, "https://github.com/o/r"), null);
+  assert.equal(runRepo({ id: 42, url: "not a link" }, "https://github.com/o/r"), null);
 });
 
 test("the merged pull request of a branch is the one of the commit the branch is at", () => {
@@ -113,7 +128,7 @@ test("a branch that is not on GitHub gets no comparison link", () => {
   assert.equal(mod.chatgptPrompt(), "review branch feature/x (not published yet)");
 });
 
-test("each worktree reviews in a browser session of its own, in a new tab", async () => {
+test("each worktree reviews in a browser session of its own", async () => {
   const calls = [];
   const mod = view(main, {
     hub, chat, browser, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
@@ -127,12 +142,14 @@ test("each worktree reviews in a browser session of its own, in a new tab", asyn
       prs: { status: "ok", complete: true, data: [] } },
     chats: {}, gone: new Set(),
   });
-  await mod.askChatGPT({ notify() {}, sleep: async () => {} });
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
   for (const [cmd, args] of calls) {
     assert.equal(cmd, "chrome-use");
     assert.equal(args.slice(0, 2).join(" "), `--session ${browser.sessionName("/home/max/.herdr/worktrees/chezmoi/2")}`);
   }
-  assert.ok(calls[0][1].includes("--new-tab"));
+  assert.ok(!calls.some(([, args]) => args.includes("--new-tab")), "a click does not open a new tab");
   // The link of the chat that was made is read from the tab.
   assert.ok(calls.some(([, args]) => args.includes("get")));
 });

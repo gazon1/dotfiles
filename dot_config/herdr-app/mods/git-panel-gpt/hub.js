@@ -75,10 +75,16 @@ export async function mergedOfBranch(cwd, on, branch) {
 // gh accepts HOST/OWNER/REPO, also on Enterprise. Pin it to the selected run's
 // address: a remote or the focused folder can change while the window stays open.
 export function runRepo(run, repoUrl) {
-  const parts = /^https:\/\/([\w.:-]+)\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(run?.url || "");
-  const host = /^https:\/\/([^/]+)/.exec(repoUrl || "")?.[1];
-  if (!parts || host?.toLowerCase() !== parts[1].toLowerCase() || parts[4] !== String(run.id)) return null;
-  return parts.slice(1, 4).join("/");
+  // The address is read with the platform's own parser, so an Enterprise host
+  // of its own is read the same way as github.com.
+  let url, repo;
+  try { url = new URL(run?.url || ""); repo = new URL(repoUrl || ""); } catch { return null; }
+  if (url.protocol !== "https:" || repo.protocol !== "https:") return null;
+  if (url.host.toLowerCase() !== repo.host.toLowerCase()) return null;
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length !== 5 || parts[2] !== "actions" || parts[3] !== "runs") return null;
+  if (parts[4] !== String(run.id)) return null;
+  return url.host + "/" + parts[0] + "/" + parts[1];
 }
 
 export async function failedJobs(run, cwd, on, repo) {

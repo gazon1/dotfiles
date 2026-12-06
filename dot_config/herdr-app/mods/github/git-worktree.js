@@ -18,10 +18,6 @@ async function run(exec, args, { cwd, on, timeout } = {}) {
   }
 }
 
-// Git could not look at all because the path is not there (as opposed to broken).
-// Only git's own words count: a permission denied is not an absent directory.
-const notThere = (stderr) => /no such file or directory/i.test(stderr);
-
 // The worktrees git knows about. A failed listing is an error, never an empty list.
 export const worktrees = async (exec, cwd, on) => {
   const r = await run(exec, ["worktree", "list", "--porcelain"], { cwd, on });
@@ -41,24 +37,29 @@ export const worktrees = async (exec, cwd, on) => {
   return { status: "ok", error: "", list };
 };
 
-// A checkout on disk: is it there, which repository is it part of, which branch
-// is it on. A path that holds no checkout is reported as such, not as an error.
+// A checkout on disk: which repository is it part of, which branch is it on. Every
+// fact that is asked for is a fact that is read: a command that failed is an error,
+// never an empty value. The path itself is not asked about: git's own list of the
+// worktrees says which paths are checkouts, and git says the rest.
 export const inspectCheckout = async (exec, path, on) => {
   const top = await run(exec, ["-C", path, "rev-parse", "--path-format=absolute", "--show-toplevel"], { on });
   if (top.code !== 0) {
-    // Only git itself may say that the path is not there.
-    if (notThere(top.stderr)) return { status: "ok", exists: false, top: "", branch: "", common: "" };
-    if (/not a git repository/i.test(top.stderr)) return { status: "ok", exists: true, top: "", branch: "", common: "" };
     return { status: "error", exists: null, top: "", branch: "", common: "", error: top.stderr || "git could not look at " + path };
   }
   const branch = await run(exec, ["-C", path, "rev-parse", "--abbrev-ref", "HEAD"], { on });
+  if (branch.code !== 0) {
+    return { status: "error", exists: null, top: "", branch: "", common: "", error: branch.stderr || "git could not read the branch of " + path };
+  }
   const common = await run(exec, ["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"], { on });
+  if (common.code !== 0) {
+    return { status: "error", exists: null, top: "", branch: "", common: "", error: common.stderr || "git could not read the repository of " + path };
+  }
   return {
     status: "ok",
     exists: true,
     top: top.stdout,
-    branch: branch.code === 0 ? branch.stdout : "",
-    common: common.code === 0 ? common.stdout : "",
+    branch: branch.stdout,
+    common: common.stdout,
   };
 };
 
@@ -70,19 +71,57 @@ export const branchExists = async (exec, cwd, on, branch) => {
   return { status: "error", exists: null, error: r.stderr || "git could not read the branch" };
 };
 
-// A value in the repository's own configuration: where a batch keeps what it must
-// not forget. A value that is not there is "absent", not an error.
-export const readConfig = async (exec, cwd, on, key) => {
-  const r = await run(exec, ["config", "--get", key], { cwd, on });
-  if (r.code === 0) return { status: "ok", value: r.stdout, error: "" };
-  if (r.code === 1 && !r.stderr) return { status: "absent", value: "", error: "" };
-  return { status: "error", value: "", error: r.stderr || "git could not read " + key };
+// The value of a ref: "ok" with it, "absent" when there is none, "error" when
+// git could not tell. This is where a batch keeps what it must not forget.
+export const readRef = async (exec, cwd, on, ref) => {
+  const r = await run(exec, ["rev-parse", "--verify", "--quiet", ref], { cwd, on });
+  if (r.code === 0) return { status: "ok", sha: r.stdout, error: "" };
+  if (r.code === 1 && !r.stderr) return { status: "absent", sha: "", error: "" };
+  return { status: "error", sha: "", error: r.stderr || "git could not read " + ref };
 };
 
-export const writeConfig = async (exec, cwd, on, key, value) => {
-  const r = await run(exec, ["config", key, value], { cwd, on });
-  if (r.code !== 0) return { status: "error", error: r.stderr || "git could not write " + key };
-  return { status: "ok", error: "" };
+// A ref that is made once. Git compares and swaps: the empty old value means
+// "it must not exist", so two operations cannot both make it, and no length of a
+// hash is assumed. A ref that is already there is not an error, it is a fact.
+export const createRef = async (exec, cwd, on, ref, sha) => {
+  const r = await run(exec, ["update-ref", ref, sha, ""], { cwd, on });
+  if (r.code === 0) return { status: "ok", ref, error: "" };
+  const now = await readRef(exec, cwd, on, ref);
+  if (now.status === "ok") return { status: "taken", ref, error: "" };
+  return { status: "error", ref, error: r.stderr || "git could not keep " + ref };
+};
+
+// A ref that is given back, and only when it still holds what we put there: a
+// claim that somebody else changed in the meantime is not ours to remove.
+export const deleteRef = async (exec, cwd, on, ref, sha) => {
+  const args = sha ? ["update-ref", "-d", ref, sha] : ["update-ref", "-d", ref];
+  const r = await run(exec, args, { cwd, on });
+  if (r.code === 0) return { status: "ok", error: "" };
+  if (/does not match|cannot lock ref/i.test(r.stderr || "")) {
+    return { status: "taken", error: r.stderr || "the ref " + ref + " holds something else now" };
+  }
+  if (!sha) {
+    const now = await readRef(exec, cwd, on, ref);
+    if (now.status === "absent") return { status: "ok", error: "" };
+  }
+  return { status: "error", error: r.stderr || "git could not remove " + ref };
+};
+
+// The hash of a text, by git: it hashes the same everywhere, and the mod needs
+// no crypto of its own. The text is an argument of the shell, never a part of
+// the command, so nothing in it can become a command.
+export const hashText = async (exec, cwd, on, text) => {
+  let r;
+  try {
+    r = await exec("sh", ["-c", 'printf %s "$1" | git hash-object --stdin', "sh", String(text)], { cwd, on });
+  } catch (e) {
+    return { status: "error", hash: "", error: String(e && e.message ? e.message : e) };
+  }
+  const hash = String((r && r.stdout) || "").trim().toLowerCase();
+  if (!r || r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(hash)) {
+    return { status: "error", hash: "", error: (r && r.stderr) || "git could not hash the text" };
+  }
+  return { status: "ok", hash, error: "" };
 };
 
 // Whether one commit is in the history of another: the commit a branch was made
@@ -124,8 +163,10 @@ export const createGit = (exec, on) => ({
   inspectCheckout: (path) => inspectCheckout(exec, path, on),
   branchExists: (cwd, branch) => branchExists(exec, cwd, on, branch),
   resolveRef: (cwd, ref) => resolveRef(exec, cwd, on, ref),
-  readConfig: (cwd, key) => readConfig(exec, cwd, on, key),
-  writeConfig: (cwd, key, value) => writeConfig(exec, cwd, on, key, value),
+  readRef: (cwd, ref) => readRef(exec, cwd, on, ref),
+  createRef: (cwd, ref, sha) => createRef(exec, cwd, on, ref, sha),
+  deleteRef: (cwd, ref, sha) => deleteRef(exec, cwd, on, ref, sha),
+  hashText: (cwd, text) => hashText(exec, cwd, on, text),
   isAncestor: (cwd, older, newer) => isAncestor(exec, cwd, on, older, newer),
   headSha: (cwd) => headSha(exec, cwd, on),
   addWorktree: (cwd, opts) => addWorktree(exec, cwd, on, opts),
