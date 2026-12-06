@@ -93,6 +93,35 @@ test("the review of one pull request goes on in one tab", async () => {
   // The same pull request, the same chat, the same tab: a click is not a new tab.
   assert.ok(!calls.some((c) => c.includes("--new-tab")), "no new tab");
   assert.ok(calls.some((c) => c.includes("tab select t2")), "the tab that holds the chat is used");
-  assert.ok(calls.some((c) => c.includes(`--conversation ${conversation}`)), "the review goes to the same chat");
+  assert.ok(!calls.some((c) => c.includes("open ")), "the tab that holds the chat is not opened again");
+  // The prompt is sent by hand: the composer of the page is filled and Enter sends it.
+  assert.ok(calls.some((c) => c.includes("wait div[role=")), "the page is waited for");
+  assert.ok(calls.some((c) => c.includes("fill div[role=")), "the prompt is written into the composer");
+  assert.ok(calls.some((c) => c.includes("press Enter --selector div[role=")), "Enter sends it");
+  assert.ok(!calls.some((c) => c.includes("chatgpt/send")), "the adapter of somebody else is not used");
+  assert.equal(mod.busy, null, "the button is free again");
+});
+
+test("a chat that does not load is said so, and nothing is sent", async () => {
+  const calls = [];
+  const conversation = "6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d";
+  const exec = async (command, args) => {
+    calls.push([command, ...args].join(" "));
+    if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] Review - https://chatgpt.com/c/${conversation}
+`, stderr: "" };
+    // The page of the chat does not load: there is no composer to write into.
+    if (args.includes("wait")) return { code: 1, stdout: "", stderr: "Wait timed out after 25000ms" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const mod = panel({ exec });
+  mod.heads = [{ name: "feature/x", sha: "abc" }];
+  mod.status = { branch: "feature/x" };
+  mod.hub = { repo: { name: "o/r", url: "https://github.com/o/r" }, prs: { data: [{ branch: "feature/x", number: 7, oid: "abc" }] } };
+  mod.chats = { "github.com/o/r#7": { url: `https://chatgpt.com/c/${conversation}`, at: Date.now(), repo: "github.com/o/r", pr: 7 } };
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
+  assert.match(mod.note?.error ?? "", /composer/, "the person is told that there is nowhere to write");
+  assert.ok(!calls.some((c) => c.includes("press Enter")), "nothing was sent");
   assert.equal(mod.busy, null, "the button is free again");
 });

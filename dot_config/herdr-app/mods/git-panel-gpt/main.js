@@ -31,6 +31,11 @@ import * as checkout from "./checkout.js";
 import { layout as lanes, TOP, MID } from "./lanes.js";
 
 const MOD = "git-panel-gpt";
+
+// The composer of the ChatGPT page: the box the prompt is written into. It is
+// a contenteditable div, and it only exists when the page has loaded and the
+// account is logged in - so it is also what says that the page is ready.
+const COMPOSER = 'div[role="textbox"][contenteditable="true"]';
 // The diff pane and the editor: what they read in shared state.
 const DIFF = "git-diff", EDITOR = "file-editor";
 const ICON = (name) => `mods/${MOD}/${name}.svg`;
@@ -1213,10 +1218,47 @@ export default class GitPanel extends View {
     const tab = browser.tabFor(await this.sessionTabs(session), url);
     if (tab) {
       const picked = await exec("chrome-use", [...session, "tab", "select", tab.id], { timeout: 30000 });
-      if (picked.code === 0) return;
+      // The tab of the conversation is only the tab of the conversation while it
+      // is still there: a closed tab answers nothing, and a command against it
+      // fails in a way that looks like an empty page.
+      if (picked.code === 0) {
+        const alive = await exec("chrome-use", [...session, "get", "url"], { timeout: 30000 });
+        if (alive.code === 0) return;
+      }
     }
-    const opened = await exec("chrome-use", [...session, "open", url], { timeout: 30000 });
+    // The tab that already shows this address is taken again, so a pull request
+    // keeps one tab however many times the review is sent.
+    const opened = await exec("chrome-use", [...session, "open", url, "--reuse-tab"], { timeout: 30000 });
     if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
+  }
+
+  // The prompt is sent by hand: the composer of the page is filled, and Enter
+  // sends it. The adapter of chrome-use for ChatGPT is somebody else's and it
+  // looks for a composer that the page does not have any more, so it says that
+  // the session has no composer and sends nothing.
+  async sendPrompt(cx, session, text) {
+    const ready = await exec("chrome-use", [...session, "wait", COMPOSER], { timeout: 60000 });
+    if (ready.code !== 0) throw new Error("ChatGPT did not show its composer: the chat did not load (ChatGPT is limiting it right now), or the account is not logged in.");
+    const filled = await exec("chrome-use", [...session, "fill", COMPOSER, text], { timeout: 60000 });
+    if (filled.code !== 0) throw new Error((filled.stderr || filled.stdout || "ChatGPT did not take the prompt.").trim().slice(0, 400));
+    const sent = await exec("chrome-use", [...session, "press", "Enter", "--selector", COMPOSER], { timeout: 30000 });
+    if (sent.code !== 0) throw new Error((sent.stderr || sent.stdout || "ChatGPT did not take the prompt.").trim().slice(0, 400));
+    // The composer is empty again: the prompt went to the chat and did not stay
+    // in the box.
+    for (let i = 0; i < 3; i++) {
+      const left = await this.composerText(session);
+      if (!left) return;
+      await cx.sleep(400);
+    }
+    throw new Error("The prompt stayed in the composer: ChatGPT did not send it.");
+  }
+
+  // What the composer holds right now: the text that was not sent.
+  async composerText(session) {
+    const r = await exec("chrome-use", [...session, "eval", "(()=>{const e=document.querySelector('" + COMPOSER + "');return e?e.innerText:''})()"], { timeout: 30000 });
+    if (r.code !== 0) return "";
+    const line = String(r.stdout || "").trim().split("\n").at(-1) || "";
+    try { return String(JSON.parse(line) || "").trim(); } catch { return ""; }
   }
 
   askChatGPT(cx, o = {}) {
@@ -1240,7 +1282,8 @@ export default class GitPanel extends View {
     // an await is what makes it stale.
     cx.spawn(async (cx) => {
       try {
-        // shortcut: uses chatgpt/send adapter (opens chatgpt.com, fills prompt, sends). User must be logged in.
+        // The prompt is sent by hand: the composer of the page is filled and Enter
+        // sends it. The account of the browser has to be logged in.
         // A session of this worktree's own: the review of one worktree must not
         // land in the tab another worktree's review opened.
         const session = ["--session", ctx.session];
@@ -1250,14 +1293,12 @@ export default class GitPanel extends View {
           // The chat of the last review of this pull request: the review continues
           // there, in the tab that already holds it.
           await this.openTab(session, saved.url);
-          const r = await exec("chrome-use", [...session, "site", "chatgpt/send", "--conversation", saved.conversation, text], { timeout: 120000 });
-          if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
+          await this.sendPrompt(cx, session, text);
           this.saveChat(ctx, saved.url);
           this.say("Sent to ChatGPT. The chat link is saved.");
         } else {
           await this.openTab(session, "https://chatgpt.com/");
-          const r = await exec("chrome-use", [...session, "site", "chatgpt/send", "--new", text], { timeout: 120000 });
-          if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
+          await this.sendPrompt(cx, session, text);
           // The link of the new chat, for the next review of this pull request. Not having it
           // is not a failed send: the review is sent, and only the link to continue is lost.
           const url = await this.chatUrl(session, cx);

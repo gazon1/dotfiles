@@ -142,10 +142,10 @@ test("the next review of a pull request continues its chat", async () => {
   assert.ok(calls[0][1].includes("tab") && calls[0][1].includes("list"), "the tabs of the session are looked at");
   assert.ok(calls.some(([, args]) => args.includes("select") && args.includes("t2")), "the tab of the chat is taken");
   assert.ok(!calls.some(([, args]) => args.includes("--new-tab")), "no new tab");
-  const send = calls.find(([, args]) => args.includes("chatgpt/send"));
-  assert.ok(send, "the review is sent");
-  assert.ok(send[1].includes("--conversation"));
-  assert.ok(send[1].includes(CONV));
+  // The prompt is sent by hand: the composer of the page is filled, Enter sends it.
+  assert.ok(calls.some(([, args]) => args.includes("fill")), "the prompt is written into the composer");
+  assert.ok(calls.some(([, args]) => args.includes("press") && args.includes("Enter")), "the review is sent");
+  assert.ok(!calls.some(([, args]) => args.includes("chatgpt/send")), "the adapter of somebody else is not used");
 });
 
 test("a pull request without a chat gets a new one, and it is remembered", async () => {
@@ -155,7 +155,7 @@ test("a pull request without a chat gets a new one, and it is remembered", async
   mod.askChatGPT(cx);
   await settle();
   assert.ok(calls.some(([, args]) => args.includes("open") && args.includes("https://chatgpt.com/") && !args.includes("--new-tab")), "the session's own tab is taken");
-  assert.ok(calls.some(([, args]) => args.includes("--new")), "a new chat is started");
+  assert.ok(calls.some(([, args]) => args.includes("press") && args.includes("Enter")), "a new chat is started");
   assert.equal(mod.chats["github.com/o/r#7"].url, "https://chatgpt.com/c/" + CONV);
   assert.equal(JSON.parse(mod.store.getItem(chat.KEY))["github.com/o/r#7"].url, "https://chatgpt.com/c/" + CONV);
 });
@@ -167,9 +167,8 @@ test("the new chat button starts a new chat, even when one is saved", async () =
   mod.askChatGPT(cx, { fresh: true });
   await settle();
   assert.ok(calls.some(([, args]) => args.includes("open") && args.includes("https://chatgpt.com/") && !args.includes("--new-tab")));
-  const send = calls.find(([, args]) => args.includes("chatgpt/send"));
-  assert.ok(send[1].includes("--new"));
-  assert.ok(!send[1].includes("--conversation"));
+  assert.ok(calls.some(([, args]) => args.includes("press") && args.includes("Enter")), "a new chat is started");
+  assert.ok(!calls.some(([, args]) => args.some((a) => a.includes("/c/abc-12345"))), "the old chat is not continued");
   // The old link is forgotten, the new one is remembered.
   assert.equal(mod.chats["github.com/o/r#7"].url, "https://chatgpt.com/c/" + CONV);
 });
@@ -203,8 +202,8 @@ test("a record that belongs to another pull request is not continued", async () 
   const { cx, settle } = events();
   mod.askChatGPT(cx);
   await settle();
-  assert.ok(!calls.some(([, args]) => args.includes("--conversation")), "the chat of another pull request is not continued");
-  assert.ok(calls.some(([, args]) => args.includes("--new")), "a new chat is started");
+  assert.ok(!calls.some(([, args]) => args.some((a) => a.includes("/c/" + CONV))), "the chat of another pull request is not continued");
+  assert.ok(calls.some(([, args]) => args.includes("press") && args.includes("Enter")), "a new chat is started");
 });
 
 test("two copies of the panel do not lose each other's chats", async () => {
