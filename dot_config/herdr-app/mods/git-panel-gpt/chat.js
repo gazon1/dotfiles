@@ -5,6 +5,8 @@
 // or merged one has nothing left to review, and its chat is forgotten.
 
 export const WEEK = 7 * 24 * 60 * 60 * 1000;
+// The key of the storage: namespaced and versioned, so that another mod cannot take it.
+export const KEY = "git-panel-gpt.chats.v1";
 
 // The chat of one pull request, or of a branch when there is no pull request yet.
 export function chatKey(repo, pr, branch) {
@@ -13,25 +15,73 @@ export function chatKey(repo, pr, branch) {
   return branch ? `${repo}@${branch}` : null;
 }
 
-// The id of a ChatGPT conversation: https://chatgpt.com/c/<id>.
-export function conversationId(url) {
-  return /\/c\/([0-9a-f-]{8,})/i.exec(url ?? "")?.[1] ?? null;
+// What one chat is: { url, at, repo, pr, branch }. Anything else is not a chat.
+export function chatOf(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  const { url, at, repo, pr, branch } = entry;
+  if (typeof url !== "string" || !url) return null;
+  return {
+    url,
+    at: typeof at === "number" && Number.isFinite(at) ? at : 0,
+    repo: typeof repo === "string" ? repo : null,
+    pr: typeof pr === "number" && Number.isFinite(pr) ? pr : null,
+    branch: typeof branch === "string" ? branch : null,
+  };
+}
+
+// The chats as they are kept: what is a chat survives, and a value that is not what it
+// should be is nothing at all (a damaged store, another program's leftovers).
+export function readChats(storage, key = KEY) {
+  const out = {};
+  let text = null;
+  try { text = storage?.getItem(key); } catch { return out; }
+  if (!text) return out;
+  let value = null;
+  try { value = JSON.parse(text); } catch { return out; }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [id, entry] of Object.entries(value)) {
+    const chat = chatOf(entry);
+    if (chat) out[id] = chat;
+  }
+  return out;
+}
+
+// Two copies of the chats put together: for a chat that is in both, the newer one wins.
+export function mergeChats(a, b) {
+  const out = {};
+  for (const [id, entry] of Object.entries(a ?? {})) {
+    const chat = chatOf(entry);
+    if (chat) out[id] = chat;
+  }
+  for (const [id, entry] of Object.entries(b ?? {})) {
+    const chat = chatOf(entry);
+    if (!chat) continue;
+    const was = out[id];
+    if (!was || chat.at >= was.at) out[id] = chat;
+  }
+  return out;
 }
 
 // The chats that are worth keeping: at most a week old, and only for a pull request that is
-// still open (or a branch that is still there). `openPrs` and `branches` are null when
-// they are not known: nothing is forgotten on a guess.
+// still open (or a branch that is still there). `openPrs` is the whole list of the open pull
+// requests of the repository, or null when it is not known: a list that was cut short says
+// nothing about the pull requests outside it. `mergedPrs` are the pull requests known to be
+// merged. `branches` are the branches that are still there, or null when not known.
+// Nothing is forgotten on a guess.
 export function pruneChats(chats, o = {}) {
-  const { now = Date.now(), week = WEEK, repo = null, openPrs = null, branches = null } = o;
+  const { now = Date.now(), week = WEEK, repo = null, openPrs = null, mergedPrs = null, branches = null } = o;
   const out = {};
-  for (const [key, entry] of Object.entries(chats ?? {})) {
-    if (!entry?.url) continue;
-    if (now - (entry.at ?? 0) > week) continue;
-    if (repo && entry.repo === repo) {
-      if (entry.pr && openPrs && !openPrs.includes(entry.pr)) continue;
-      if (!entry.pr && entry.branch && branches && !branches.includes(entry.branch)) continue;
+  for (const [id, entry] of Object.entries(chats ?? {})) {
+    const chat = chatOf(entry);
+    if (!chat) continue;
+    if (now - chat.at > week) continue;
+    if (repo && chat.repo === repo) {
+      if (chat.pr != null) {
+        if (mergedPrs?.includes(chat.pr)) continue;
+        if (openPrs && !openPrs.includes(chat.pr)) continue;
+      } else if (chat.branch && branches && !branches.includes(chat.branch)) continue;
     }
-    out[key] = entry;
+    out[id] = chat;
   }
   return out;
 }

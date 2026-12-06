@@ -41,18 +41,35 @@ export async function repo(cwd, on) {
 // The link a reviewer can open: the pull request's own page, or the page where it would be
 // made (the branch against the default branch). A branch name is not a link: nothing can
 // open it, and what is to be reviewed is on GitHub.
-export function prLink(pr, repo, branch) {
+// The comparison is only a link when the branch is on GitHub (`published`) and GitHub said
+// which branch it is compared against: a link to a comparison that does not exist opens
+// nothing, and "main" is not the answer when GitHub gave no default branch.
+export function prLink(pr, repo, branch, published) {
   if (pr?.url) return pr.url;
   if (repo?.url && branch) {
-    const base = (repo.defaultBranch || "main").split("/").map(encodeURIComponent).join("/");
+    if (!published) return `branch ${branch} (not published yet)`;
+    if (!repo.defaultBranch) return `branch ${branch} (GitHub gave no default branch)`;
+    const base = repo.defaultBranch.split("/").map(encodeURIComponent).join("/");
     return `${repo.url}/compare/${base}...${branch.split("/").map(encodeURIComponent).join("/")}`;
   }
   return pr?.number ? `#${pr.number}` : (branch ? `branch ${branch}` : "current PR");
 }
 
-// The merged pull request of a branch, when it has one.
-export function mergedOf(merged, branch) {
-  return (merged ?? []).find((p) => p.branch === branch) ?? null;
+// The merged pull request of a branch, when it can be proven: the branch, and the commit it
+// merged. A branch that was deleted and made again is at another commit, and the pull
+// request of the old one is not its own.
+export function mergedOf(merged, branch, sha) {
+  if (!branch || !sha) return null;
+  return (merged ?? []).find((p) => p.branch === branch && p.oid && p.oid === sha) ?? null;
+}
+
+// The merged pull request of one branch, asked for that branch alone: the pull request of a
+// branch can be older than the last few dozen, and only the one of that branch matters.
+export async function mergedOfBranch(cwd, on, branch) {
+  const list = await json(["pr", "list", "--state", "merged", "--head", branch, "--limit", "10",
+    "--json", "number,title,url,headRefName,headRefOid,mergedAt"], cwd, on);
+  return (list ?? []).map((p) => ({ branch: p.headRefName, oid: p.headRefOid, number: p.number,
+    title: p.title, url: p.url, at: p.mergedAt }));
 }
 
 // gh accepts HOST/OWNER/REPO, also on Enterprise. Pin it to the selected run's
@@ -121,23 +138,25 @@ function failedCheck(check) {
     id: run?.[1] ?? null, job: run?.[2] ?? null };
 }
 
-// { prs: [{ branch, oid, cross, number, title, url, draft, checks, failure }], runs: { sha: { state, url, name, id } },
-// releases: { tag: { latest, pre, draft } }, running }. A part that could not be read is empty.
+// What GitHub said, each part on its own: { prs: { status, data }, merged: { status, data },
+// runs: { status, data }, releases: { status, data }, running }. A part that could not be read
+// says so (`status: "error"`), because an empty list and a failed request are different
+// things: the panel keeps the last good answer of that part (main.js).
+// `prs.complete`: the whole list of the open pull requests, not a part of it.
 // `running`: a workflow is under way, so it is worth looking again soon.
 export async function read(cwd, on) {
-  // A part that could not be read keeps its empty shape, and says so: the panel must not keep a
-  // failed read as what GitHub said (main.js writes the keeps).
-  const quiet = (p) => p.then((v) => ({ ok: true, v }), () => ({ ok: false, v: [] }));
+  // A part that could not be read keeps its empty shape, and says so.
+  const quiet = (p) => p.then((v) => ({ ok: true, v }), (e) => ({ ok: false, v: null, error: String(e?.message ?? e) }));
   const [pr, merged, run, release] = await Promise.all([
     quiet(json(["pr", "list", "--state", "open", "--limit", String(MOST), "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup"], cwd, on)),
-    quiet(json(["pr", "list", "--state", "merged", "--limit", String(MOST), "--json", "number,title,url,headRefName,mergedAt"], cwd, on)),
+    quiet(json(["pr", "list", "--state", "merged", "--limit", String(MOST), "--json", "number,title,url,headRefName,headRefOid,mergedAt"], cwd, on)),
     quiet(json(["run", "list", "--limit", String(MOST), "--json", "databaseId,headSha,status,conclusion,workflowName,url"], cwd, on)),
     quiet(json(["release", "list", "--limit", String(MOST), "--json", "tagName,isLatest,isPrerelease,isDraft"], cwd, on)),
   ]);
-  const [prs, merges, runs, releases] = [pr.v, merged.v, run.v, release.v];
-  const out = { prs: [], merged: [], runs: {}, releases: {}, running: false, ok: pr.ok || run.ok || release.ok };
+  const [prs, merges, runs, releases] = [pr.v ?? [], merged.v ?? [], run.v ?? [], release.v ?? []];
+  const out = { prs: [], merged: [], runs: {}, releases: {}, running: false };
   // The pull requests that were merged: the panel says so, when a branch is one of them.
-  for (const p of merges ?? []) out.merged.push({ branch: p.headRefName, number: p.number, title: p.title, url: p.url, at: p.mergedAt });
+  for (const p of merges ?? []) out.merged.push({ branch: p.headRefName, oid: p.headRefOid, number: p.number, title: p.title, url: p.url, at: p.mergedAt });
   for (const p of prs ?? []) {
     let checks = null, failure = null;
     for (const c of p.statusCheckRollup ?? []) {
@@ -161,5 +180,12 @@ export async function read(cwd, on) {
     if (!was || worse(was.state, s) !== was.state) out.runs[r.headSha] = { state: s, url: r.url, name: r.workflowName, id: r.databaseId };
   }
   for (const r of releases ?? []) out.releases[r.tagName] = { latest: Boolean(r.isLatest), pre: Boolean(r.isPrerelease), draft: Boolean(r.isDraft) };
-  return out;
+  const part = (p, data, extra = {}) => p.ok ? { status: "ok", data, ...extra } : { status: "error", error: p.error, data, ...extra };
+  return {
+    prs: part(pr, out.prs, { complete: pr.ok && out.prs.length < MOST }),
+    merged: part(merged, out.merged),
+    runs: part(run, out.runs),
+    releases: part(release, out.releases),
+    running: out.running,
+  };
 }

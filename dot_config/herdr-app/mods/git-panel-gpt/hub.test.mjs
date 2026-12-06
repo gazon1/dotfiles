@@ -1,95 +1,138 @@
-// What is sent to ChatGPT must be a link to the pull request: a branch name opens nothing.
+// What GitHub says about the repository: each part on its own, the merged pull request
+// of a branch only when it can be proven, and a link to what is to be reviewed.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { view, functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 
 const main = new URL("./main.js", import.meta.url);
 const hubURL = new URL("./hub.js", import.meta.url);
-const { prLink, mergedOf } = functionsFrom(hubURL, {}, ["prLink", "mergedOf"]);
-const hub = { prLink, mergedOf };
-const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "conversationId", "pruneChats", "WEEK"]);
+const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "readChats", "mergeChats", "pruneChats", "WEEK", "KEY"]);
+const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl"]);
+
+// gh, as the tests answer it: the merged pull request of "feature/x" is the one of "abc".
+const MERGED = { number: 12, title: "Add the thing", url: "https://github.com/o/r/pull/12",
+  headRefName: "feature/x", headRefOid: "abc", mergedAt: "2026-12-01T10:00:00Z" };
+const ghCalls = [];
+const exec = async (cmd, args) => {
+  ghCalls.push([cmd, args]);
+  if (args[0] === "pr" && args.includes("--head")) return { code: 0, stdout: JSON.stringify([MERGED]), stderr: "" };
+  return { code: 0, stdout: "[]", stderr: "" };
+};
+const hub = functionsFrom(hubURL, { exec }, ["prLink", "mergedOf", "mergedOfBranch"]);
 
 test("the link is the pull request's own page", () => {
-  assert.equal(prLink({ url: "https://github.com/o/r/pull/7" }, null, "feature/x"), "https://github.com/o/r/pull/7");
+  assert.equal(hub.prLink({ url: "https://github.com/o/r/pull/7" }, null, "feature/x"), "https://github.com/o/r/pull/7");
 });
 
-test("without a pull request, the link is where it would be made", () => {
-  assert.equal(prLink(null, { url: "https://github.com/o/r", defaultBranch: "main" }, "feature/x"),
-    "https://github.com/o/r/compare/main...feature/x");
-  assert.equal(prLink(null, { url: "https://github.com/o/r", defaultBranch: null }, "x"),
-    "https://github.com/o/r/compare/main...x");
+test("the comparison is a link only when the branch is on GitHub", () => {
+  const repo = { url: "https://github.com/o/r", defaultBranch: "main" };
+  assert.equal(hub.prLink(null, repo, "feature/x", true), "https://github.com/o/r/compare/main...feature/x");
+  // A branch that is only local: there is no comparison to open.
+  assert.equal(hub.prLink(null, repo, "feature/x", false), "branch feature/x (not published yet)");
+  // GitHub gave no default branch: "main" is not the answer.
+  assert.equal(hub.prLink(null, { url: repo.url, defaultBranch: null }, "feature/x", true),
+    "branch feature/x (GitHub gave no default branch)");
 });
 
 test("with neither a link nor a branch, the number is said", () => {
-  assert.equal(prLink({ number: 7 }, null, null), "#7");
-  assert.equal(prLink(null, null, "feature/x"), "branch feature/x");
+  assert.equal(hub.prLink({ number: 7 }, null, null), "#7");
+  assert.equal(hub.prLink(null, null, "feature/x"), "branch feature/x");
+});
+
+test("the merged pull request of a branch is the one of the commit the branch is at", () => {
+  const merged = [{ branch: "feature/x", oid: "abc", number: 12 }];
+  assert.equal(hub.mergedOf(merged, "feature/x", "abc").number, 12);
+  // The branch was deleted and made again: it is at another commit, and that is not its own.
+  assert.equal(hub.mergedOf(merged, "feature/x", "def"), null);
+  assert.equal(hub.mergedOf(merged, "feature/x", null), null);
+  assert.equal(hub.mergedOf(merged, "other", "abc"), null);
+});
+
+test("the merged pull request of a branch is asked for that branch alone", async () => {
+  ghCalls.length = 0;
+  const list = await hub.mergedOfBranch("/repo", null, "feature/x");
+  assert.equal(list.length, 1);
+  assert.equal(list[0].oid, "abc");
+  const args = ghCalls[ghCalls.length - 1][1];
+  assert.ok(args.includes("--head"));
+  assert.equal(args[args.indexOf("--head") + 1], "feature/x");
+  assert.ok(args.includes("merged"));
+});
+
+test("a part that could not be read says so, and the other parts are still read", async () => {
+  const exec = async (cmd, args) => {
+    if (args[0] === "pr" && args.includes("merged")) return { code: 1, stdout: "", stderr: "no merged pull requests" };
+    return { code: 0, stdout: "[]", stderr: "" };
+  };
+  const { read } = functionsFrom(hubURL, { exec }, ["read"]);
+  const data = await read("/repo", null);
+  assert.equal(data.merged.status, "error");
+  assert.equal(data.prs.status, "ok");
+  assert.equal(data.runs.status, "ok");
+  assert.equal(data.releases.status, "ok");
+  // An empty list is not the same as a failed request.
+  assert.deepEqual(Object.keys(data.merged.data).join(" "), "");
+});
+
+// A panel on a branch, with what GitHub said about it.
+function panel(o = {}) {
+  const mod = view(main, { hub, chat, browser, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }) });
+  Object.assign(mod, {
+    root: "/work", heads: [{ name: "feature/x", sha: o.sha ?? "abc" }], status: { branch: "feature/x" },
+    remotes: o.remotes ?? [],
+    hub: { repo: { name: "o/r", url: "https://github.com/o/r", defaultBranch: "main" },
+      prs: { status: "ok", complete: true, data: o.prs ?? [] } },
+  });
+  return mod;
+}
+
+test("the panel knows the merged pull request of the branch it shows", async () => {
+  const mod = panel();
+  await mod.readMerged({ notify() {} });
+  assert.equal(mod.mergedOf(mod.current()).number, 12);
+});
+
+test("a branch that was made again with another commit has no badge", async () => {
+  const mod = panel({ sha: "def" });
+  await mod.readMerged({ notify() {} });
+  assert.equal(mod.mergedOf(mod.current()), null);
 });
 
 test("the prompt carries the pull request's link, not its branch name", () => {
-  const panel = view(main, { hub, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr} of {branch}" } }) });
-  Object.assign(panel, {
-    root: "/work", heads: [{ name: "feature/x", sha: "abc" }], status: { branch: "feature/x" }, remotes: [],
-    hub: { repo: { name: "o/r", url: "https://github.com/o/r", defaultBranch: "main" },
-      prs: [{ branch: "feature/x", number: 7, url: "https://github.com/o/r/pull/7" }] },
-  });
-  assert.equal(panel.chatgptPrompt(), "review https://github.com/o/r/pull/7 of feature/x");
+  const mod = panel({ prs: [{ branch: "feature/x", number: 7, url: "https://github.com/o/r/pull/7" }] });
+  assert.equal(mod.chatgptPrompt(), "review https://github.com/o/r/pull/7");
 });
 
 test("without a pull request, the prompt carries the compare link", () => {
-  const panel = view(main, { hub, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr} of {branch}" } }) });
-  Object.assign(panel, {
-    root: "/work", heads: [{ name: "feature/x", sha: "abc" }], status: { branch: "feature/x" }, remotes: [],
-    hub: { repo: { name: "o/r", url: "https://github.com/o/r", defaultBranch: "main" }, prs: [] },
-  });
-  assert.equal(panel.chatgptPrompt(), "review https://github.com/o/r/compare/main...feature/x of feature/x");
+  const mod = panel({ remotes: [{ name: "origin/feature/x", remote: "origin", branch: "feature/x", sha: "abc" }] });
+  assert.equal(mod.chatgptPrompt(), "review https://github.com/o/r/compare/main...feature/x");
+});
+
+test("a branch that is not on GitHub gets no comparison link", () => {
+  const mod = panel();
+  assert.equal(mod.chatgptPrompt(), "review branch feature/x (not published yet)");
 });
 
 test("each worktree reviews in a browser session of its own, in a new tab", async () => {
   const calls = [];
-  const panel = view(main, {
-    hub, chat, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
+  const mod = view(main, {
+    hub, chat, browser, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
     exec: async (cmd, args) => { calls.push([cmd, args]); return { code: 0, stdout: "", stderr: "" }; },
     localStorage: { getItem: () => null, setItem: () => {} },
   });
-  Object.assign(panel, {
+  Object.assign(mod, {
     root: "/home/max/.herdr/worktrees/chezmoi/2", heads: [{ name: "feature/x", sha: "abc" }],
     status: { branch: "feature/x" }, remotes: [],
-    hub: { repo: { name: "o/r", url: "https://github.com/o/r", defaultBranch: "main" }, prs: [] },
+    hub: { repo: { name: "o/r", url: "https://github.com/o/r", defaultBranch: "main" },
+      prs: { status: "ok", complete: true, data: [] } },
+    chats: {}, gone: new Set(),
   });
-  await panel.askChatGPT({ notify() {}, sleep: async () => {} });
+  await mod.askChatGPT({ notify() {}, sleep: async () => {} });
   for (const [cmd, args] of calls) {
     assert.equal(cmd, "chrome-use");
-    assert.equal(args.slice(0, 2).join(" "), "--session git-panel-chezmoi-2");
+    assert.equal(args.slice(0, 2).join(" "), `--session ${browser.sessionName("/home/max/.herdr/worktrees/chezmoi/2")}`);
   }
   assert.ok(calls[0][1].includes("--new-tab"));
   // The link of the chat that was made is read from the tab.
   assert.ok(calls.some(([, args]) => args.includes("get")));
-});
-
-test("the merged pull requests are read, and a branch knows its own", async () => {
-  const exec = async (cmd, args) => {
-    const merged = args[0] === "pr" && args.includes("merged");
-    const stdout = merged
-      ? JSON.stringify([{ number: 12, title: "Add the thing", url: "https://github.com/o/r/pull/12", headRefName: "feature/x", mergedAt: "2026-12-01T10:00:00Z" }])
-      : "[]";
-    return { code: 0, stdout, stderr: "" };
-  };
-  const { read, mergedOf } = functionsFrom(hubURL, { exec }, ["read", "mergedOf"]);
-  const data = await read("/repo", null);
-  assert.equal(data.merged.length, 1);
-  assert.equal(data.merged[0].branch, "feature/x");
-  assert.equal(data.merged[0].url, "https://github.com/o/r/pull/12");
-  assert.equal(mergedOf(data.merged, "feature/x").number, 12);
-  assert.equal(mergedOf(data.merged, "other"), null);
-});
-
-test("the panel knows the merged pull request of the branch it shows", () => {
-  const panel = view(main, { hub, chat, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }) });
-  Object.assign(panel, {
-    root: "/work", heads: [{ name: "feature/x", sha: "abc" }], status: { branch: "feature/x" }, remotes: [],
-    hub: { repo: { name: "o/r", url: "https://github.com/o/r", defaultBranch: "main" }, prs: [],
-      merged: [{ branch: "feature/x", number: 12, title: "Add the thing", url: "https://github.com/o/r/pull/12" }] },
-  });
-  assert.equal(panel.mergedOf(panel.current()).number, 12);
-  assert.equal(panel.mergedOf({ name: "other" }), null);
 });
