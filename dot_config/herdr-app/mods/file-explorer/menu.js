@@ -25,7 +25,9 @@ const ICON = {
 };
 
 // Rows: { label, icon, act, rule? (a line above) } and { section, rule? } (a heading, not a choice).
-function rows(m, apps, diffInstalled) {
+// `historyInstalled`: the diff pane can show a file's history. A git-diff without its own history
+// module cannot, and would show an error where the history should be.
+function rows(m, apps, diffInstalled, historyInstalled = diffInstalled) {
   const out = [];
   const opening = (target) => external.choices(apps, target).map(({ id, label }) => ({
     label, icon: external.isReveal(id) ? "reveal" : "open",
@@ -52,7 +54,7 @@ function rows(m, apps, diffInstalled) {
     const name = ops.base(m.path), abs = ops.under(m.root, m.path);
     const actions = opening({ path: abs, dir: m.dir });
     // The commits that changed the file, in the diff pane: under Open Diff, when there is one.
-    if (!m.dir && m.tab && m.history && diffInstalled) actions.unshift({
+    if (!m.dir && m.tab && m.history && historyInstalled) actions.unshift({
       label: "Open History", icon: "history",
       act: () => ops.openPane(DIFF, m.tab, { root: m.history.root, on: m.on ?? null, source: { kind: "history", path: m.history.path } }),
     });
@@ -106,6 +108,8 @@ export default class Menu {
     const menu = props()?.menu;
     if (menu?.tab && (menu.diff || menu.history)) cx.spawn(async (cx) => {
       this.diffInstalled = await readTextFile(`${appHome()}/mods/${DIFF}/mod.json`).then(text => text != null, () => false);
+      // A file's history is the git-diff's own module: a git-diff without it cannot show one.
+      this.historyInstalled = this.diffInstalled && await readTextFile(`${appHome()}/mods/${DIFF}/history.js`).then(text => text != null, () => false);
       this.at = 0;
       cx.notify();
     });
@@ -119,7 +123,7 @@ export default class Menu {
   render() {
     const t = theme();
     const p = props() ?? {};
-    const list = rows(p.menu ?? {}, this.apps, this.diffInstalled);
+    const list = rows(p.menu ?? {}, this.apps, this.diffInstalled, this.historyInstalled);
     const choices = list.filter((r) => r.act);
     const choose = (r) => {
       closeOverlay(p.overlay);

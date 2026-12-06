@@ -1275,7 +1275,7 @@
         "icons/zip.svg": "1056c60bde4c3e3405465597b74eb73acee56fd3",
         "icons/zizmor.svg": "9a5e47c7f80f715c35542fc921667fba34c490cb",
         "main.js": "dac5fcd5343335788a50395eb8913c4fa7a1d7f1",
-        "menu.js": "7db927526849fc45c2afb325d08eb3bcd8b3b71d",
+        "menu.js": "ab59cf23325ca84f4af5a7ce3b719b27109c38b0",
         "mod.json": "c3ec9f88019ccd507c8f0a7417cc993ed0d6995f",
         "naming.js": "4cfd8281ab18822e6fb89c214f543035a565a190",
         "navigation.test.mjs": "59d61bae4c0756786ad9624806dcfca44e58274e",
@@ -1294,7 +1294,9 @@
         }
       ],
       "kind": "mod",
-      "modified": [],
+      "modified": [
+        "menu.js"
+      ],
       "name": "file-explorer",
       "path": "packages/file-explorer/mods/file-explorer",
       "source": "stefanoginella/herdr-powertools"
