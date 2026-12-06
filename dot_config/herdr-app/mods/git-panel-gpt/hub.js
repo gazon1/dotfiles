@@ -29,22 +29,93 @@ async function json(args, cwd, on) {
   return JSON.parse(r.stdout || "null");
 }
 
-// The repository as GitHub names it: { name: "owner/repo", url }, or null when it is not there
-// (or `gh` is not, or is not logged in).
+// The repository as GitHub names it: { name: "owner/repo", url, defaultBranch }, or null when
+// it is not there (or `gh` is not, or is not logged in).
 export async function repo(cwd, on) {
   try {
-    const r = await json(["repo", "view", "--json", "nameWithOwner,url"], cwd, on);
-    return r?.url ? { name: r.nameWithOwner, url: r.url } : null;
+    const r = await json(["repo", "view", "--json", "nameWithOwner,url,defaultBranchRef"], cwd, on);
+    return r?.url ? { name: r.nameWithOwner, url: r.url, defaultBranch: r.defaultBranchRef?.name ?? null } : null;
   } catch { return null; }
+}
+
+// The link a reviewer can open: the pull request's own page, or the page where it would be
+// made (the branch against the default branch). A branch name is not a link: nothing can
+// open it, and what is to be reviewed is on GitHub.
+// The comparison is only a link when the branch is on GitHub (`published`) and GitHub said
+// which branch it is compared against: a link to a comparison that does not exist opens
+// nothing, and "main" is not the answer when GitHub gave no default branch.
+export function prLink(pr, repo, branch, published) {
+  if (pr?.url) return pr.url;
+  if (repo?.url && branch) {
+    if (!published) return `branch ${branch} (not published yet)`;
+    if (!repo.defaultBranch) return `branch ${branch} (GitHub gave no default branch)`;
+    const base = repo.defaultBranch.split("/").map(encodeURIComponent).join("/");
+    return `${repo.url}/compare/${base}...${branch.split("/").map(encodeURIComponent).join("/")}`;
+  }
+  return pr?.number ? `#${pr.number}` : (branch ? `branch ${branch}` : "current PR");
+}
+
+// The merged pull request of a branch, when it can be proven: the branch, and the commit it
+// merged. A branch that was deleted and made again is at another commit, and the pull
+// request of the old one is not its own.
+export function mergedOf(merged, branch, sha) {
+  if (!branch || !sha) return null;
+  return (merged ?? []).find((p) => p.branch === branch && p.oid && p.oid === sha) ?? null;
+}
+
+// The merged pull request of one branch, asked for that branch alone: the pull request of a
+// branch can be older than the last few dozen, and only the one of that branch matters.
+export async function mergedOfBranch(cwd, on, branch) {
+  const list = await json(["pr", "list", "--state", "merged", "--head", branch, "--limit", "10",
+    "--json", "number,title,url,headRefName,headRefOid,mergedAt"], cwd, on);
+  return (list ?? []).map((p) => ({ branch: p.headRefName, oid: p.headRefOid, number: p.number,
+    title: p.title, url: p.url, at: p.mergedAt }));
+}
+
+// One open pull request as the panel lists it: the branch it is about, its checks, and the
+// job that failed, when one did.
+export function prEntry(p) {
+  let checks = null, failure = null;
+  for (const c of p.statusCheckRollup ?? []) {
+    const result = state(c.status ?? c.state, c.conclusion);
+    checks = worse(checks, result);
+    if (result === "fail" && !failure?.id) {
+      const check = failedCheck(c);
+      if (check.id || !failure) failure = check;
+    }
+  }
+  // `cross`: from a fork. Its branch has the name of one here only by chance, unless it is
+  // of the same commit (main.js looks). `jobs`: every check, for the panel's list of them.
+  return { branch: p.headRefName, oid: p.headRefOid, cross: Boolean(p.isCrossRepository),
+    number: p.number, title: p.title, url: p.url, draft: Boolean(p.isDraft), checks,
+    jobs: jobsOf(p.statusCheckRollup), failure };
+}
+
+// The open pull requests of one branch, asked for by name: the list of all of them is cut
+// off, and the pull request of the branch shown may be outside of it.
+export async function prsOfBranch(cwd, on, branch) {
+  try {
+    const list = await json(["pr", "list", "--state", "open", "--head", branch, "--limit", "20",
+      "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup"], cwd, on);
+    return { status: "ok", data: (list ?? []).map(prEntry), error: "" };
+  } catch (e) {
+    return { status: "error", data: [], error: String(e?.message ?? e) };
+  }
 }
 
 // gh accepts HOST/OWNER/REPO, also on Enterprise. Pin it to the selected run's
 // address: a remote or the focused folder can change while the window stays open.
 export function runRepo(run, repoUrl) {
-  const parts = /^https:\/\/([\w.:-]+)\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(run?.url || "");
-  const host = /^https:\/\/([^/]+)/.exec(repoUrl || "")?.[1];
-  if (!parts || host?.toLowerCase() !== parts[1].toLowerCase() || parts[4] !== String(run.id)) return null;
-  return parts.slice(1, 4).join("/");
+  // The address is read with the platform's own parser, so an Enterprise host
+  // of its own is read the same way as github.com.
+  let url, repo;
+  try { url = new URL(run?.url || ""); repo = new URL(repoUrl || ""); } catch { return null; }
+  if (url.protocol !== "https:" || repo.protocol !== "https:") return null;
+  if (url.host.toLowerCase() !== repo.host.toLowerCase()) return null;
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length !== 5 || parts[2] !== "actions" || parts[3] !== "runs") return null;
+  if (parts[4] !== String(run.id)) return null;
+  return url.host + "/" + parts[0] + "/" + parts[1];
 }
 
 export async function failedJobs(run, cwd, on, repo) {
@@ -104,34 +175,26 @@ function failedCheck(check) {
     id: run?.[1] ?? null, job: run?.[2] ?? null };
 }
 
-// { prs: [{ branch, oid, cross, number, title, url, draft, checks, failure }], runs: { sha: { state, url, name, id } },
-// releases: { tag: { latest, pre, draft } }, running }. A part that could not be read is empty.
+// What GitHub said, each part on its own: { prs: { status, data }, merged: { status, data },
+// runs: { status, data }, releases: { status, data }, running }. A part that could not be read
+// says so (`status: "error"`), because an empty list and a failed request are different
+// things: the panel keeps the last good answer of that part (main.js).
+// `prs.complete`: the whole list of the open pull requests, not a part of it.
 // `running`: a workflow is under way, so it is worth looking again soon.
 export async function read(cwd, on) {
-  // A part that could not be read keeps its empty shape, and says so: the panel must not keep a
-  // failed read as what GitHub said (main.js writes the keeps).
-  const quiet = (p) => p.then((v) => ({ ok: true, v }), () => ({ ok: false, v: [] }));
-  const [pr, run, release] = await Promise.all([
+  // A part that could not be read keeps its empty shape, and says so.
+  const quiet = (p) => p.then((v) => ({ ok: true, v }), (e) => ({ ok: false, v: null, error: String(e?.message ?? e) }));
+  const [pr, merged, run, release] = await Promise.all([
     quiet(json(["pr", "list", "--state", "open", "--limit", String(MOST), "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup"], cwd, on)),
+    quiet(json(["pr", "list", "--state", "merged", "--limit", String(MOST), "--json", "number,title,url,headRefName,headRefOid,mergedAt"], cwd, on)),
     quiet(json(["run", "list", "--limit", String(MOST), "--json", "databaseId,headSha,status,conclusion,workflowName,url"], cwd, on)),
     quiet(json(["release", "list", "--limit", String(MOST), "--json", "tagName,isLatest,isPrerelease,isDraft"], cwd, on)),
   ]);
-  const [prs, runs, releases] = [pr.v, run.v, release.v];
-  const out = { prs: [], runs: {}, releases: {}, running: false, ok: pr.ok || run.ok || release.ok };
-  for (const p of prs ?? []) {
-    let checks = null, failure = null;
-    for (const c of p.statusCheckRollup ?? []) {
-      const result = state(c.status ?? c.state, c.conclusion);
-      checks = worse(checks, result);
-      if (result === "fail" && !failure?.id) {
-        const check = failedCheck(c);
-        if (check.id || !failure) failure = check;
-      }
-    }
-    // `cross`: from a fork. Its branch has the name of one here only by chance, unless it is
-    // of the same commit (main.js looks). `jobs`: every check, for the panel's list of them.
-    out.prs.push({ branch: p.headRefName, oid: p.headRefOid, cross: Boolean(p.isCrossRepository), number: p.number, title: p.title, url: p.url, draft: Boolean(p.isDraft), checks, jobs: jobsOf(p.statusCheckRollup), failure });
-  }
+  const [prs, merges, runs, releases] = [pr.v ?? [], merged.v ?? [], run.v ?? [], release.v ?? []];
+  const out = { prs: [], merged: [], runs: {}, releases: {}, running: false };
+  // The pull requests that were merged: the panel says so, when a branch is one of them.
+  for (const p of merges ?? []) out.merged.push({ branch: p.headRefName, oid: p.headRefOid, number: p.number, title: p.title, url: p.url, at: p.mergedAt });
+  for (const p of prs ?? []) out.prs.push(prEntry(p));
   for (const r of runs ?? []) {
     const s = state(r.status, r.conclusion);
     if (!s) continue;
@@ -141,5 +204,12 @@ export async function read(cwd, on) {
     if (!was || worse(was.state, s) !== was.state) out.runs[r.headSha] = { state: s, url: r.url, name: r.workflowName, id: r.databaseId };
   }
   for (const r of releases ?? []) out.releases[r.tagName] = { latest: Boolean(r.isLatest), pre: Boolean(r.isPrerelease), draft: Boolean(r.isDraft) };
-  return out;
+  const part = (p, data, extra = {}) => p.ok ? { status: "ok", data, ...extra } : { status: "error", error: p.error, data, ...extra };
+  return {
+    prs: part(pr, out.prs, { complete: pr.ok && out.prs.length < MOST }),
+    merged: part(merged, out.merged),
+    runs: part(run, out.runs),
+    releases: part(release, out.releases),
+    running: out.running,
+  };
 }

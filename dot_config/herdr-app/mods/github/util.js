@@ -1,5 +1,5 @@
 // Pure helpers for the github mod: no Herdr imports, so a plain node run can
-// check them (selfcheck.mjs).
+// check them (selfcheck.mjs). The one that asks git takes the exec it is given.
 
 export const msg = (e) => String(e && e.message ? e.message : e).slice(0, 300);
 export const head = (s) => (s || "").split("\n").map((l) => l.trim()).find(Boolean) || "";
@@ -43,6 +43,25 @@ export const parseRepo = (raw) => {
   return { host: m[1], ownerRepo: m[2], name: m[2].split("/").at(-1) };
 };
 
-// Git's own rules, roughly: what git refuses in a ref name, and what it does not.
-export const badBranch = (text) =>
-  /\s|\.\.|~|\^|:|\?|\*|\[|\\|\/|@\{|^-|^\.|\/$/.test(String(text || ""));
+// Git has the last word on what a branch may be called: ask it, and take its answer.
+// The name is checked with `git check-ref-format --branch`, the same rule git uses when it
+// creates one, so a name the mod suggests is a name git can make. Returns "" when git takes
+// the name, and the reason when it does not.
+export const branchProblem = async (exec, name, cwd, on) => {
+  const raw = String(name ?? "");
+  const text = raw.trim();
+  if (!text) return "Type a branch name.";
+  // What is checked is what is used: a name with a space around it is not the
+  // name that was typed, and git would not take it either.
+  if (raw !== text) return "A branch name cannot begin or end with a space.";
+  let r;
+  try {
+    r = await exec("git", ["check-ref-format", "--branch", text], { cwd, on });
+  } catch (e) {
+    return "Could not ask git: " + msg(e);
+  }
+  if (!r || r.code !== 0) return head(r.stderr).replace(/^fatal:\s*/, "") || "That is not a valid git branch name.";
+  // A shorthand (@{-1}) is expanded by git: it is not a name of its own.
+  if (String(r.stdout || "").trim() !== text) return "That is not a valid git branch name.";
+  return "";
+};

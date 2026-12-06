@@ -17,3 +17,6 @@
 .zgenom/
 .zgenom.zsh
 .antidote/
+
+# Сгенерировано herdr-app check
+gpui-kit.d.ts

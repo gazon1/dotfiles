@@ -1,6 +1,6 @@
 // Run: node mods/github/selfcheck.mjs
 import assert from "node:assert/strict";
-import { slug, branchName, issueNumber, parseRepo, badBranch, tilde } from "./util.js";
+import { slug, branchName, issueNumber, parseRepo, tilde } from "./util.js";
 
 assert.equal(slug("Improve synchronization!"), "Improve-synchronization");
 assert.equal(slug("  "), slug("  "), "symbol-only text is stable");
@@ -21,10 +21,6 @@ assert.equal(parseRepo("ssh://git@git.example.com/gazon1/sing").host, "git.examp
 assert.equal(parseRepo("not a repo"), null);
 assert.equal(parseRepo("https://github.com/gazon1/sing/tree/main"), null);
 
-assert.equal(badBranch("feature/ok"), true, "a slash is not allowed in a branch name here");
-assert.equal(badBranch("feature-ok"), false);
-assert.equal(badBranch("has space"), true);
-assert.equal(badBranch("-leading"), true);
 assert.equal(tilde("/home/max/x", "/home/max"), "~/x");
 assert.equal(tilde("/srv/x", "/home/max"), "/srv/x");
 

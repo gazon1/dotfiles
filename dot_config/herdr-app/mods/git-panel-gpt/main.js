@@ -23,12 +23,19 @@ import Confirm from "./confirm.js";
 import Failure from "./failure.js";
 import * as ops from "./ops.js";
 import * as hub from "./hub.js";
+import * as chat from "./chat.js";
+import * as browser from "./browser.js";
 import * as git from "./git.js";
 import * as write from "./write.js";
 import * as checkout from "./checkout.js";
 import { layout as lanes, TOP, MID } from "./lanes.js";
 
 const MOD = "git-panel-gpt";
+
+// The composer of the ChatGPT page: the box the prompt is written into. It is
+// a contenteditable div, and it only exists when the page has loaded and the
+// account is logged in - so it is also what says that the page is ready.
+const COMPOSER = 'div[role="textbox"][contenteditable="true"]';
 // The diff pane and the editor: what they read in shared state.
 const DIFF = "git-diff", EDITOR = "file-editor";
 const ICON = (name) => `mods/${MOD}/${name}.svg`;
@@ -36,7 +43,8 @@ const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 const CLAUDE = "#d97757";
 
 // ChatGPT review prompt. Override in settings.json: { "git_panel": { "chatgpt_prompt": "..." } }
-// Placeholders: {pr} = current PR number, {branch} = current branch.
+// Placeholders: {pr} = the pull request's link (the page where it would be made, when there is
+// none), {branch} = current branch.
 const CHATGPT_PROMPT = "review: {pr}. Напиши сразу все проблемы чтобы я починил их одним заходом. мб что-то отрефакторить, упростить что-то в архитектуре перед реализацией? есть ли какие-то стабильные поддерживаемые решения/библиотеки/инструменты которые уже решат мою задачу и мне не придется самому писать все это или хотя бы большую часть этого? Перепиши  план с учетом использование рефакторинга и готового. По этим замечаниям pr спланируй решение так, чтобы не внедрить этим решением новые medium/major blockes";
 
 
@@ -193,6 +201,11 @@ export default class GitPanel extends View {
         if (typeof text === "string" && text) this.drafts.set(key, { text, revision: 0 });
       }
     } catch {}
+    // The chats of the pull requests, kept: the same review, continued. What is stored
+    // there is read back and checked: a damaged store is no chats at all.
+    this.chats = chat.readChats(localStorage);
+    // The chats that were forgotten, so that another copy's chats are not brought back.
+    this.gone = chat.readGone(localStorage);
     this.message = "";
     this.input = TextareaState.new({ placeholder: "Commit message" });
     this.input.set_auto_grow(1, 9);
@@ -282,7 +295,7 @@ export default class GitPanel extends View {
     this.job = null;
     this.error = null; this.note = null; this.busy = null; this.stale = true; this.last = 0;
     this.turn = (this.turn ?? 0) + 1;
-    this.hub = null; this.hubAt = 0; this.hubRoot = null;
+    this.hub = null; this.hubAt = 0; this.hubRoot = null; this.merged = null;
     for (const w of this.watches ?? []) w?.cancel?.();
     this.watches = []; this.watching = null;
   }
@@ -359,7 +372,7 @@ export default class GitPanel extends View {
     if (!cwd) { this.error = "No folder"; return; }
     this.loading = true; this.stale = false; this.last = Date.now();
     cx.spawn(async (cx) => {
-      try { await this.read(cwd, on, context); }
+      try { await this.read(cwd, on, context, cx); }
       catch (e) { if (this.key() === context) this.error = String(e?.message ?? e); }
       this.loading = false; this.cost = Date.now() - this.last;
       if (this.again) { this.again = false; this.stale = true; }
@@ -368,7 +381,7 @@ export default class GitPanel extends View {
     });
   }
 
-  async read(cwd, on, context) {
+  async read(cwd, on, context, cx) {
     const folder = this.folder(), chosen = this.choice[folder];
     const at = await ops.probe(chosen ?? cwd, on);
     if (this.key() !== context) return;
@@ -419,6 +432,8 @@ export default class GitPanel extends View {
     if (this.sel?.kind === "stash" && !this.stashes.some((s) => s.sha === this.sel.sha)) this.sel = null;
     if (!this.sel) this.sel = dirty ? { kind: "work" } : st.oid && this.index.has(st.oid) ? { kind: "commit", sha: st.oid } : null;
     if (this.sel?.kind === "commit") this.load(this.sel.sha);
+    // Whether the branch shown was merged: asked for that branch alone.
+    this.readMerged(cx);
   }
 
   // The repositories there are to choose from, for the folder the pane is in: the one it is
@@ -555,7 +570,7 @@ export default class GitPanel extends View {
   // What GitHub said about a repository is kept, so opening the panel on it again shows the
   // marks at once instead of waiting for the network. The key has the machine: the same folder
   // on another machine is another GitHub checkout.
-  hubKey(root, on) { return `git-panel.hub:${on ?? ""}:${root}`; }
+  hubKey(root, on) { return `git-panel-gpt.hub:${on ?? ""}:${root}`; }
 
   // The kept answer for the repository shown, if there is one. Read from the drawing code, so
   // a cached repository has its marks in the first frame; the network is asked on a later tick,
@@ -565,18 +580,20 @@ export default class GitPanel extends View {
   // opened, and comes with the next read. At most HUBS repositories are kept, oldest dropped.
   keepHub(root, on) {
     try {
-      const data = { ...this.hub, prs: (this.hub.prs ?? []).map(({ jobs, ...rest }) => rest) };
+      const data = { ...this.hub, prs: { ...this.hub.prs, data: (this.hub.prs?.data ?? []).map(({ jobs, ...rest }) => rest) } };
       localStorage.setItem(this.hubKey(root, on), JSON.stringify({ at: this.hubAt, data }));
       const keys = [];
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (key?.startsWith("git-panel-gpt.hub:")) keys.push(key);
+        // The keys of an earlier version are dropped as well: nothing reads them any more.
+        if (key?.startsWith("git-panel-gpt.hub:") || key?.startsWith("git-panel.hub:")) keys.push(key);
       }
       // Kept by an earlier version, which stored every check with the marks: dropped, and the
       // next read of that repository writes it again, trimmed.
       const old = keys.filter((k) => k !== this.hubKey(root, on)).map((k) => {
         const kept = JSON.parse(localStorage.getItem(k) ?? "null");
-        const heavy = (kept?.data?.prs ?? []).some((p) => p.jobs);
+        const prs = kept?.data?.prs;
+        const heavy = Array.isArray(prs) ? prs.some((p) => p.jobs) : false;
         return { k, drop: heavy, at: kept?.at ?? 0 };
       }).sort((a, b) => a.at - b.at);
       // The cap counts what survives the purge, or an old entry would keep a fresh one out.
@@ -593,7 +610,9 @@ export default class GitPanel extends View {
     if (!this.root || this.hubRoot === this.root) return;
     try {
       const kept = JSON.parse(localStorage.getItem(this.hubKey(this.root, this.on)) ?? "null");
-      if (!kept?.data) return;
+      // What an earlier version kept is of another shape: not read, and dropped at the next
+      // write. It said less than a failed read does, and it was not asked for.
+      if (!kept?.data?.prs?.status) return;
       this.hub = kept.data; this.hubAt = kept.at ?? 0; this.hubRoot = this.root;
     } catch { /* no marks */ }
   }
@@ -603,13 +622,46 @@ export default class GitPanel extends View {
   readHub(cx) {
     if (this.hubBusy || !this.root) return;
     const root = this.root, on = this.on, began = Date.now();
+    // The branch shown: the pull request of it may be outside of the list of the
+    // open ones, and it is asked for by name then.
+    const branch = this.current()?.name ?? null;
     this.hubBusy = true; this.hubAt = Date.now();
     cx.spawn(async (cx) => {
       try {
         const [repo, data] = await Promise.all([hub.repo(root, on), hub.read(root, on)]);
-        if (this.root === root) {
-          this.hub = { repo, ...data }; this.hubRoot = root;
-          if (data.ok) this.keepHub(root, on);
+        // The list of the open pull requests is cut off: the pull request of the
+        // branch shown may be outside of it, and a branch without one would be
+        // taken for a branch that has none.
+        let prs = data.prs;
+        if (prs?.status === "ok" && !prs.complete && branch && typeof hub.prsOfBranch === "function"
+            && !(prs.data ?? []).some((p) => p.branch === branch)) {
+          const one = await hub.prsOfBranch(root, on, branch);
+          // The branch may have changed while the answer was on its way: the pull
+          // request of another branch is not this one's pull request.
+          if (one.status === "ok" && one.data.length && (this.current()?.name ?? null) === branch) {
+            prs = { status: "ok", complete: false, data: [...(prs.data ?? []), ...one.data] };
+          }
+        }
+        // The answer belongs to the repository and the machine it was asked
+        // about: two machines may have the same path.
+        if (this.root === root && this.on === on) {
+          // A part that could not be read keeps the last good answer of that part: an empty
+          // list is not the same as a failed request, and the old answer is better than
+          // neither. The part says which it is.
+          const was = this.hub ?? {};
+          // The repository is kept when it could not be read: what was known is still true.
+          const next = { repo: repo ?? was.repo ?? null };
+          for (const name of ["prs", "merged", "runs", "releases"]) {
+            const part = (name === "prs" ? prs : data[name]) ?? { status: "error", error: "not read" };
+            const empty = name === "runs" || name === "releases" ? {} : [];
+            next[name] = part.status === "ok" ? part : { status: "error", error: part.error, data: was[name]?.data ?? empty };
+          }
+          // A failed read of the runs says nothing about them: the last known state
+          // stays, so a failed request does not look like an idle repository.
+          next.running = next.runs.status === "ok" ? data.running : (was.running ?? false);
+          this.hub = next; this.hubRoot = root;
+          this.writeChats();
+          this.keepHub(root, on);
           cx.notify();
         }
       } catch { /* no marks */ }
@@ -623,7 +675,13 @@ export default class GitPanel extends View {
   // is at: a branch of the same name somewhere else is not this one.
   pullOf(h) {
     const upstream = h.upstream ? this.remotes.find((r) => r.name === h.upstream)?.sha : null;
-    return (this.hub?.prs ?? []).find((p) => p.branch === h.name && (!p.cross || p.oid === h.sha || (upstream && p.oid === upstream))) ?? null;
+    return (this.hub?.prs?.data ?? []).find((p) => p.branch === h.name && (!p.cross || p.oid === h.sha || (upstream && p.oid === upstream))) ?? null;
+  }
+
+  // Whether the branch is on GitHub: a remote branch of that name says it is there, as of
+  // the last fetch. A branch that is only local has no comparison to open.
+  published(h) {
+    return Boolean(h?.name && (this.remotes ?? []).some((r) => r.branch === h.name));
   }
 
   // What every request and menu needs to know about the repository as it is shown.
@@ -978,7 +1036,7 @@ export default class GitPanel extends View {
   graphRow(c, row, pills, t) {
     const work = c.sha === WORK;
     const selected = work ? this.sel?.kind === "work" : this.sel?.kind === "commit" && this.sel.sha === c.sha;
-    const runState = this.hub?.runs?.[c.sha]?.state;
+    const runState = this.hub?.runs?.data?.[c.sha]?.state;
     // The virtual list can size rows from their content. Pin them to its viewport so the
     // subject and ref labels can shrink around the lanes and trailing marks.
     const zoom = Number(settings()?.zoom) || 1;
@@ -1030,7 +1088,7 @@ export default class GitPanel extends View {
             const c = this.commits[this.index.get(sha)];
             if (c) {
               const branches = (pills.get(sha) ?? []).filter(branchPill).map((p) => p.name);
-              this.menu({ kind: "commit", sha, subject: c.subject, branches, run: this.hub?.runs?.[sha] ?? null });
+              this.menu({ kind: "commit", sha, subject: c.subject, branches, run: this.hub?.runs?.data?.[sha] ?? null });
             }
           }))
         .child(Scrollbar.vertical("git-panel-gpt").viewport_from_layout().absolute().inset_0()))
@@ -1058,26 +1116,241 @@ export default class GitPanel extends View {
       : CHATGPT_PROMPT;
     const h = this.current();
     const pr = this.root && h ? this.pullOf(h) : null;
-    const num = pr?.number ? `#${pr.number}` : (h?.name ? `branch ${h.name}` : "current PR");
-    return tpl.replaceAll("{pr}", num).replaceAll("{branch}", h?.name ?? "").replaceAll("<номер текущего gh pr>", num);
+    // The link, not the number: what is to be reviewed is on GitHub, and a name opens nothing.
+    const link = hub.prLink(pr, this.hub?.repo, h?.name, this.published(h));
+    return tpl.replaceAll("{pr}", link).replaceAll("{branch}", h?.name ?? "").replaceAll("<номер текущего gh pr>", link);
   }
 
-  async askChatGPT(cx) {
+  // The chat of this pull request: the same review, continued.
+  chatKey() {
+    const h = this.current();
+    const pr = this.root && h ? this.pullOf(h) : null;
+    return chat.chatKey(chat.repoId(this.hub?.repo), pr, h?.name);
+  }
+
+  // The chat of this pull request, while it is worth keeping. Only a link that is a ChatGPT
+  // conversation is a chat: what is stored may be anything, and the link that is opened is
+  // built from the id of the conversation, not from what was stored.
+  savedChat(key) {
+    const which = key ?? this.chatKey();
+    const entry = which ? (this.chats ?? {})[which] : null;
+    if (!entry?.url) return null;
+    if (Date.now() - (entry.at ?? 0) > chat.WEEK) return null;
+    // The record must be the chat of this key: the repository, and the pull
+    // request (or the branch) it belongs to. A record that says otherwise is
+    // not this chat, and its conversation is not continued.
+    const known = chat.chatOfKey(entry, which);
+    if (!known) return null;
+    const conversation = browser.conversationId(known.url);
+    const url = conversation ? browser.conversationUrl(conversation) : null;
+    return url ? { ...known, url, conversation } : null;
+  }
+
+  // The chat of this pull request is forgotten: the next review starts a new one.
+  clearChat(key) {
+    const which = key ?? this.chatKey();
+    if (!which || !(this.chats ?? {})[which]) return;
+    const { [which]: forgotten, ...rest } = this.chats;
+    this.chats = rest;
+    // It stays forgotten: what another copy of the panel has is not brought back.
+    // The deletion is newer than the chat it forgets, even in the same millisecond.
+    this.gone[which] = Math.max(Date.now(), (forgotten?.at ?? 0) + 1);
+    this.writeChats();
+  }
+
+  // Remember the chat of this pull request, under the pull request the review was made for.
+  saveChat(ctx, url) {
+    if (!ctx?.key || !url) return;
+    // A new chat is newer than any deletion of it: the chat is a new one. The
+    // deletions of the other copies are read, so that a chat made in the same
+    // moment as a deletion elsewhere is still the newer one.
+    const gone = chat.mergeGone(chat.readGone(localStorage), this.gone);
+    const at = Math.max(Date.now(), (gone?.[ctx.key] ?? 0) + 1);
+    this.gone = { ...(this.gone ?? {}) };
+    delete this.gone[ctx.key];
+    this.chats = { ...(this.chats ?? {}), [ctx.key]: { url, at, repo: ctx.repo ?? null,
+      pr: ctx.pr ?? null, branch: ctx.branch ?? null } };
+    this.writeChats();
+  }
+
+  // The chats are kept in the browser's own storage: a namespaced key, and what is stored
+  // there is read back and checked before it is believed. What is older than a week, or
+  // belongs to a pull request that is closed or merged, is forgotten: a pull request that is
+  // not known is not closed.
+  writeChats() {
+    const prs = this.hub?.prs, merged = this.hub?.merged;
+    // The browser's storage has no compare-and-swap: what is promised here is
+    // that a chat that was cleared stays cleared, even in another copy of the
+    // panel (the deletions are kept and read back). Two copies that write in
+    // the same moment can still lose the newer record: a chat lost that way is
+    // a chat that has to be made again, and no promise is made about it.
+    // Another copy of the panel may have saved a chat while this one worked: the chats are
+    // read again and put together, and the newer of the two records of a chat wins.
+    const together = chat.mergeChats(chat.readChats(localStorage), this.chats);
+    // The deletions are shared too: a chat that was cleared in one copy stays cleared
+    // in the others, until a new chat of it is made.
+    const gone = chat.mergeGone(chat.readGone(localStorage), this.gone);
+    for (const id of Object.keys(gone)) if (Date.now() - gone[id] > chat.WEEK) delete gone[id];
+    const kept = chat.applyGone(together, gone);
+    const pruned = chat.pruneChats(kept, {
+      now: Date.now(), repo: chat.repoId(this.hub?.repo),
+      // The whole list of the open pull requests, or null when it is not known: a list that
+      // was cut short says nothing about the pull requests outside it.
+      openPrs: prs?.status === "ok" && prs.complete ? prs.data.map((p) => p.number) : null,
+      mergedPrs: merged?.status === "ok" ? merged.data.map((p) => p.number) : null,
+      // The name of a branch, not the name of the remote ref it came from: the chat of
+      // "origin/feature/x" belongs to "feature/x".
+      branches: this.heads?.length || this.remotes?.length
+        ? [...this.heads.map((b) => b.name), ...(this.remotes ?? []).map((r) => r.branch ?? r.name)]
+        : null,
+    });
+    const deleted = JSON.stringify(gone);
+    if (deleted !== localStorage.getItem(chat.GONE_KEY)) localStorage.setItem(chat.GONE_KEY, deleted);
+    const text = JSON.stringify(pruned);
+    this.chats = pruned;
+    this.gone = gone;
+    if (text !== localStorage.getItem(chat.KEY)) localStorage.setItem(chat.KEY, text);
+  }
+
+  // The link of the chat that was just made: the tab's URL, once it has one.
+  async chatUrl(session, cx) {
+    for (let i = 0; i < 3; i++) {
+      const u = await exec("chrome-use", [...session, "get", "url"], { timeout: 30000 });
+      const conversation = browser.conversationId(u.stdout ?? "");
+      if (conversation) return browser.conversationUrl(conversation);
+      await cx.sleep(700);
+    }
+    return null;
+  }
+
+  // The tabs of this session, as the browser knows them.
+  async sessionTabs(session) {
+    const r = await exec("chrome-use", [...session, "tab", "list"], { timeout: 30000 });
+    return r.code === 0 ? browser.parseTabs(r.stdout || "") : [];
+  }
+
+  // The tab of a conversation: the one the session still has, or the session's
+  // own tab, taken to the address. A new tab is never made here: one pull
+  // request keeps one tab, however many times the review is sent.
+  async openTab(session, url) {
+    const want = browser.conversationId(url);
+    const tab = browser.tabFor(await this.sessionTabs(session), url);
+    if (tab) {
+      const picked = await exec("chrome-use", [...session, "tab", "select", tab.id], { timeout: 30000 });
+      // The tab of the conversation is only the tab of the conversation while it
+      // is still there: a closed tab answers nothing, and a command against it
+      // fails in a way that looks like an empty page.
+      if (picked.code === 0) {
+        const alive = await exec("chrome-use", [...session, "get", "url"], { timeout: 30000 });
+        // The tab that was picked must really show this conversation: a tab of
+        // another chat is not the chat of this pull request.
+        if (alive.code === 0) {
+          const got = browser.conversationId(alive.stdout || "");
+          if (!want || got === want) return;
+        }
+      }
+    }
+    // The tab that already shows this address is taken again, so a pull request
+    // keeps one tab however many times the review is sent.
+    const opened = await exec("chrome-use", [...session, "open", url, "--reuse-tab"], { timeout: 30000 });
+    if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
+  }
+
+  // The prompt is sent by hand: the composer of the page is filled, and Enter
+  // sends it. The adapter of chrome-use for ChatGPT is somebody else's and it
+  // looks for a composer that the page does not have any more, so it says that
+  // the session has no composer and sends nothing.
+  async sendPrompt(cx, session, text) {
+    const ready = await exec("chrome-use", [...session, "wait", COMPOSER], { timeout: 60000 });
+    if (ready.code !== 0) throw new Error("ChatGPT did not show its composer: the chat did not load (ChatGPT is limiting it right now), or the account is not logged in.");
+    const filled = await exec("chrome-use", [...session, "fill", COMPOSER, text], { timeout: 60000 });
+    if (filled.code !== 0) throw new Error((filled.stderr || filled.stdout || "ChatGPT did not take the prompt.").trim().slice(0, 400));
+    const sent = await exec("chrome-use", [...session, "press", "Enter", "--selector", COMPOSER], { timeout: 30000 });
+    if (sent.code !== 0) throw new Error((sent.stderr || sent.stdout || "ChatGPT did not take the prompt.").trim().slice(0, 400));
+    // The composer is empty again: the prompt went to the chat and did not stay
+    // in the box. The composer is read a few times: it is empty a moment after
+    // Enter only when the page is quick. A composer that cannot be read says
+    // nothing about the send - the prompt is not sent a second time on a
+    // guess.
+    for (let i = 0; i < 5; i++) {
+      const left = await this.composerText(session);
+      if (left.status === "empty") return;
+      if (left.status === "error") {
+        throw new Error("The composer of ChatGPT could not be read: the prompt was sent, or it was not - look at the chat before you send it again.");
+      }
+      await cx.sleep(500);
+    }
+    throw new Error("The prompt stayed in the composer: ChatGPT did not send it.");
+  }
+
+  // What the composer holds right now: the text that was not sent. A composer
+  // that could not be read is not an empty composer: the three answers are
+  // told apart, because a failed check is not a proof that the box is empty.
+  async composerText(session) {
+    // The answer is JSON in one line: chrome-use prints the result of the
+    // expression as it is, so the text is written as JSON and read back as
+    // JSON - a text with a line break in it stays one line.
+    const r = await exec("chrome-use", [...session, "eval", "(()=>{const e=document.querySelector('" + COMPOSER + "');return JSON.stringify({ok:!!e,text:e?e.innerText:''})})()"], { timeout: 30000 });
+    if (r.code !== 0) return { status: "error", text: "" };
+    const line = String(r.stdout || "").trim().split("\n").at(-1) || "";
+    let answer = null;
+    try { answer = JSON.parse(line); } catch { return { status: "error", text: "" }; }
+    if (!answer || answer.ok !== true) return { status: "error", text: "" };
+    const text = String(answer.text ?? "").trim();
+    return { status: text ? "text" : "empty", text };
+  }
+
+  askChatGPT(cx, o = {}) {
     if (this.busy) return;
     const text = this.chatgptPrompt();
+    // The context of this review, fixed before anything is awaited: the branch can change
+    // while the browser works, and the chat belongs to the pull request it was made for.
+    const h = this.current();
+    const pr = this.root && h ? this.pullOf(h) : null;
+    const ctx = {
+      repo: chat.repoId(this.hub?.repo),
+      branch: h?.name ?? null,
+      pr: pr?.number ?? null,
+      sha: h?.sha ?? null,
+      key: chat.chatKey(chat.repoId(this.hub?.repo), pr, h?.name),
+      session: browser.sessionName(this.root),
+    };
     this.busy = "chatgpt"; this.note = null; cx.notify();
-    try {
-      // shortcut: uses chatgpt/send adapter (opens chatgpt.com, fills prompt, sends). User must be logged in.
-      const opened = await exec("chrome-use", ["open", "https://chatgpt.com/"], { timeout: 30000 });
-      if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
-      const r = await exec("chrome-use", ["site", "chatgpt/send", "--new", text], { timeout: 120000 });
-      if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
-      this.say("Sent to ChatGPT");
-    } catch (e) {
-      this.note = { error: String(e?.message ?? e), at: Date.now() };
-    }
-    this.busy = null;
-    cx.notify();
+    // The browser takes seconds, so the work outlives the click: it runs in a
+    // task. The cx of a click is good for that call only, and holding it across
+    // an await is what makes it stale.
+    cx.spawn(async (cx) => {
+      try {
+        // The prompt is sent by hand: the composer of the page is filled and Enter
+        // sends it. The account of the browser has to be logged in.
+        // A session of this worktree's own: the review of one worktree must not
+        // land in the tab another worktree's review opened.
+        const session = ["--session", ctx.session];
+        if (o.fresh) this.clearChat(ctx.key);
+        const saved = o.fresh ? null : this.savedChat(ctx.key);
+        if (saved) {
+          // The chat of the last review of this pull request: the review continues
+          // there, in the tab that already holds it.
+          await this.openTab(session, saved.url);
+          await this.sendPrompt(cx, session, text);
+          this.saveChat(ctx, saved.url);
+          this.say("Sent to ChatGPT. The chat link is saved.");
+        } else {
+          await this.openTab(session, "https://chatgpt.com/");
+          await this.sendPrompt(cx, session, text);
+          // The link of the new chat, for the next review of this pull request. Not having it
+          // is not a failed send: the review is sent, and only the link to continue is lost.
+          const url = await this.chatUrl(session, cx);
+          if (url) { this.saveChat(ctx, url); this.say("Sent to ChatGPT. The chat link is saved."); }
+          else this.say("Sent to ChatGPT, but the link to continue the chat was not saved.");
+        }
+      } catch (e) {
+        this.note = { error: String(e?.message ?? e), at: Date.now() };
+      }
+      this.busy = null;
+      // The panel may be gone by now; saying so is not worth a second error.
+      try { cx.notify(); } catch {}
+    });
   }
   head(t) {
     const st = this.status, h = this.current(), to = this.pushTarget(), pr = this.root && h ? this.pullOf(h) : null;
@@ -1101,7 +1374,9 @@ export default class GitPanel extends View {
           : div().flex_shrink(1).min_w(0).truncate().text_size(11.5).text_color(t.dim).child(name))
         .child(div().flex_1())
         .when(Boolean(this.root), (e) => e
-          .child(this.button(t, "git-chatgpt", ICON("open"), "Send PR review prompt to ChatGPT", (cx) => this.askChatGPT(cx), { spin: this.busy === "chatgpt", off: !this.root }))
+          .child(this.button(t, "git-chatgpt", ICON("open"), this.savedChat() ? `Continue the chat: ${this.savedChat().url}` : "Send PR review prompt to ChatGPT", (cx) => this.askChatGPT(cx), { spin: this.busy === "chatgpt", off: !this.root }))
+          // The saved chat is forgotten: the next review starts a new one.
+          .when(Boolean(this.savedChat()), (e) => e.child(this.button(t, "git-chatgpt-new", CHROME("plus"), "Start a new chat: the saved one is forgotten", (cx) => this.askChatGPT(cx, { fresh: true }), { label: "New chat", spin: this.busy === "chatgpt" })))
           .child(this.button(t, "git-fetch", ICON("fetch"), "Fetch every remote", (cx) => this.ask({ op: "fetch" }, cx), { spin: this.busy === "fetch" }))
           .child(this.button(t, "git-pull", ICON("down"), h?.upstream ? `Pull from ${h.upstream} (fast-forward only)` : "No upstream branch to pull from", (cx) => this.pull(cx),
             { off: !h?.upstream || h.gone, label: st.behind ? String(st.behind) : null, spin: this.busy === "pull" }))
@@ -1116,7 +1391,8 @@ export default class GitPanel extends View {
           .child(svg(CHROME("git-branch")).size(12).flex_none())
           .child(div().min_w(0).truncate().text_color(t.foreground).child(branch))
           .child(svg(CHROME("chevron-down")).size(10).flex_none())
-          .when(Boolean(h?.gone), (x) => x.child(missingUpstreamBadge(t, h))))
+          .when(Boolean(h?.gone), (x) => x.child(missingUpstreamBadge(t, h)))
+          .when(Boolean(this.mergedOf(h)), (x) => x.child(this.mergedBadge(t, h))))
         .child(h_flex().flex_none().p(2).gap(2).rounded(8).bg(t.raised).child(tab("graph", "Graph")).child(tab("refs", "Refs")))))
       .when(Boolean(this.state), (e) => e.child(div().px(14).py(5).text_size(11.5).bg(t.blocked + "22").text_color(t.foreground).child(`${this.state} in progress: finish or abort it in a terminal. Actions wait until then.`)))
       .when(Boolean(this.note), (e) => e.child(h_flex().id("git-note").px(14).py(5).gap(8).items_start().text_size(11.5)
@@ -1206,7 +1482,7 @@ export default class GitPanel extends View {
     if (!this.folded.tags) {
       const shown = this.allTags ? this.tags : this.tags.slice(0, 50);
       for (const tag of shown) {
-        const release = this.hub?.releases?.[tag.name];
+        const release = this.hub?.releases?.data?.[tag.name];
         const after = [];
         if (release) after.push(small(release.draft ? "draft" : release.pre ? "pre-release" : release.latest ? "latest release" : "release", release.latest ? t.ansi2 : t.muted));
         after.push(small(git.ago(tag.time)));
@@ -1339,6 +1615,50 @@ export default class GitPanel extends View {
       .child(Scrollbar.vertical("git-changed").absolute().inset_0());
   }
 
+  // The merged pull request of the branch shown, when it has one: only when it can be
+  // proven, that is when it is the pull request of the commit the branch is at now.
+  mergedOf(h) {
+    const known = this.merged;
+    if (!known || known.branch !== h?.name || known.sha !== h?.sha) return null;
+    return known.pr;
+  }
+
+  // The merged pull request of the branch shown, asked for that branch alone: it can be
+  // older than the last few dozen, and only the commit it merged proves that it is the
+  // pull request of this branch.
+  async readMerged(cx) {
+    const h = this.current();
+    const branch = h?.name ?? null, sha = h?.sha ?? null, root = this.root, on = this.on;
+    if (!root || !branch || !sha) return;
+    const known = this.merged;
+    if (known?.branch === branch && known?.sha === sha) return;
+    this.merged = { branch, sha, pr: null };
+    try {
+      const list = await hub.mergedOfBranch(root, on, branch);
+      // The branch may have changed while the answer was on its way: an old answer
+      // does not belong to the branch that is shown now.
+      if (this.merged?.branch !== branch || this.merged?.sha !== sha || this.root !== root || this.on !== on) return;
+      this.merged = { branch, sha, pr: hub.mergedOf(list, branch, sha) };
+    } catch {
+      // The question was not answered: it is asked again later, and no badge is shown.
+      if (this.merged?.branch === branch && this.merged?.sha === sha) this.merged = null;
+    }
+    cx?.notify();
+  }
+
+  // The branch is merged: it says so, in green, and the pull request is there to open.
+  mergedBadge(t, h) {
+    const pr = this.mergedOf(h);
+    if (!pr) return null;
+    return h_flex().id("git-merged").flex_none().gap(4).items_center().rounded(6).px(6).h(22)
+      .text_size(11).text_color(t.ansi2).cursor_pointer().hover((e) => e.bg(t.hover))
+      .tooltip(`Merged: ${pr.title ?? ""}`.trim())
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); this.ask({ op: "url", url: pr.url }, cx); cx.notify(); })
+      .child(div().child("Merged"))
+      .child(div().child(`#${pr.number}`));
+  }
+
   // The pull request of the branch shown, under its name: its number and title, and how its
   // checks stand. The list of checks is read when it is opened, and only affects what gh already
   // returned with the pull requests: no further request.
@@ -1396,7 +1716,7 @@ export default class GitPanel extends View {
     }
     const c = this.commits[this.index.get(s.sha)];
     if (!c) return div();
-    const runInfo = this.hub?.runs?.[c.sha];
+    const runInfo = this.hub?.runs?.data?.[c.sha];
     return this.changed(t, c.sha, (d) => {
       const body = (d?.body ?? c.subject).split("\n"), rest = unwrap(body.slice(1).join("\n").trim());
       return v_flex().px(8).pt(4).pb(6).gap(5)
