@@ -18,6 +18,26 @@ export function chatKey(repo, pr, branch) {
   return branch ? `${repo}@${branch}` : null;
 }
 
+// The identity of a repository: the host and the name. Two servers may have the
+// same owner/repo - GitHub Enterprise does - and their chats must not be each
+// other's, so the host is part of the name.
+export function repoId(repo) {
+  if (!repo) return null;
+  if (typeof repo === "string") return repo;
+  const name = typeof repo.name === "string" ? repo.name : "";
+  if (!name) return null;
+  const host = hostOf(repo.url);
+  return host ? `${host}/${name}` : name;
+}
+
+// The host of an address, when the address can be read. The address is read as
+// text: the runtime of the mods has no URL of its own to ask.
+const hostOf = (url) => {
+  if (!url) return null;
+  const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/i.exec(String(url));
+  return m ? m[1].toLowerCase() : null;
+};
+
 // What one chat is: { url, at, repo, pr, branch }. Anything else is not a chat.
 export function chatOf(entry) {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;

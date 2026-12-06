@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { view, functionsFrom, events } from "../../../../docs/tests/mod-view.mjs";
 
 const main = new URL("./main.js", import.meta.url);
-const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "chatOf", "chatOfKey", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
+const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "chatOf", "chatOfKey", "repoId", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
 const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabFor"]);
 const hubApi = functionsFrom(new URL("./hub.js", import.meta.url), {}, ["prLink"]);
 
@@ -86,7 +86,7 @@ test("the review of one pull request goes on in one tab", async () => {
   mod.heads = [{ name: "feature/x", sha: "abc" }];
   mod.status = { branch: "feature/x" };
   mod.hub = { repo: { name: "o/r", url: "https://github.com/o/r" }, prs: { data: [{ branch: "feature/x", number: 7, oid: "abc" }] } };
-  mod.chats = { "o/r#7": { url: `https://chatgpt.com/c/${conversation}`, at: Date.now(), repo: "o/r", pr: 7 } };
+  mod.chats = { "github.com/o/r#7": { url: `https://chatgpt.com/c/${conversation}`, at: Date.now(), repo: "github.com/o/r", pr: 7 } };
   const { cx, settle } = events();
   mod.askChatGPT(cx);
   await settle();

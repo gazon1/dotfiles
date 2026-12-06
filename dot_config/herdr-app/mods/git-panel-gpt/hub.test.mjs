@@ -6,7 +6,7 @@ import { view, functionsFrom, events } from "../../../../docs/tests/mod-view.mjs
 
 const main = new URL("./main.js", import.meta.url);
 const hubURL = new URL("./hub.js", import.meta.url);
-const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "chatOfKey", "readChats", "mergeChats", "pruneChats", "WEEK", "KEY"]);
+const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "chatOfKey", "repoId", "readChats", "mergeChats", "pruneChats", "WEEK", "KEY"]);
 const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabFor"]);
 
 // gh, as the tests answer it: the merged pull request of "feature/x" is the one of "abc".

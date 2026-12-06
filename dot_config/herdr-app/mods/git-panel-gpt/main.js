@@ -1102,7 +1102,7 @@ export default class GitPanel extends View {
   chatKey() {
     const h = this.current();
     const pr = this.root && h ? this.pullOf(h) : null;
-    return chat.chatKey(this.hub?.repo?.name, pr, h?.name);
+    return chat.chatKey(chat.repoId(this.hub?.repo), pr, h?.name);
   }
 
   // The chat of this pull request, while it is worth keeping. Only a link that is a ChatGPT
@@ -1170,7 +1170,7 @@ export default class GitPanel extends View {
     for (const id of Object.keys(gone)) if (Date.now() - gone[id] > chat.WEEK) delete gone[id];
     const kept = chat.applyGone(together, gone);
     const pruned = chat.pruneChats(kept, {
-      now: Date.now(), repo: this.hub?.repo?.name ?? null,
+      now: Date.now(), repo: chat.repoId(this.hub?.repo),
       // The whole list of the open pull requests, or null when it is not known: a list that
       // was cut short says nothing about the pull requests outside it.
       openPrs: prs?.status === "ok" && prs.complete ? prs.data.map((p) => p.number) : null,
@@ -1227,11 +1227,11 @@ export default class GitPanel extends View {
     const h = this.current();
     const pr = this.root && h ? this.pullOf(h) : null;
     const ctx = {
-      repo: this.hub?.repo?.name ?? null,
+      repo: chat.repoId(this.hub?.repo),
       branch: h?.name ?? null,
       pr: pr?.number ?? null,
       sha: h?.sha ?? null,
-      key: chat.chatKey(this.hub?.repo?.name, pr, h?.name),
+      key: chat.chatKey(chat.repoId(this.hub?.repo), pr, h?.name),
       session: browser.sessionName(this.root),
     };
     this.busy = "chatgpt"; this.note = null; cx.notify();
