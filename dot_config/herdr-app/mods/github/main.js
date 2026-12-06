@@ -11,12 +11,15 @@ import { run, props, closeOverlay, theme, panes, exec, home, appHome, readTextFi
 import { msg, head, tilde, ago, slug, branchName, issueNumber, parseRepo, branchProblem } from "./util.js";
 import { parseRefs, batchName, batchPrompt, batchIdentity, canonicalIssues } from "./batch.js";
 import { createGit } from "./git-worktree.js";
-import { launchAgent, inspectLaunch, resolveWorktree, LAUNCH } from "./batch-workflow.js";
+import { launchAgent, inspectLaunch, resolveWorktree, launchRef, LAUNCH } from "./batch-workflow.js";
 
 const PR_FIELDS = "number,title,state,isDraft,url,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,closingIssuesReferences";
 const CHECK_FIELDS = "name,state,bucket,link";
 const ISSUE_FIELDS = "number,title,state,url";
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+// A batch of issues is read one by one: a hundred of them would be a hundred
+// round trips to GitHub, and nobody works on a hundred issues at once.
+const MAX_ISSUES = 20;
 // What the launch state means for the person in front of the dialog.
 const AGENT_LABEL = {
   "agent-confirmed": "Agent working",
@@ -120,7 +123,7 @@ export default class Github extends View {
     this.agents = [];
     this.agent = null;
     // The launch state comes from Herdr, not from a flag: it survives a closed dialog.
-    this.launch = { state: "", asked: false, key: "" };
+    this.launch = { state: "", key: "" };
     this.note = "";
     if (this.part === "panel") this.startPanel(cx);
     else this.startDialog(cx);
@@ -536,46 +539,58 @@ export default class Github extends View {
   // are not issues of this repository, and the ones that could not be read, stay
   // in the field instead of being dropped without a word.
   async addIssues() {
-    if (!this.repo) {
-      this.error = "This folder is not a git repository: open one first.";
+    // One batch is built by one dialog: two Enter presses must not add the same
+    // issue twice.
+    if (this.adding) return;
+    this.adding = true;
+    try {
+      if (!this.repo) {
+        this.error = "This folder is not a git repository: open one first.";
+        return;
+      }
+      const parsed = parseRefs(this.value(this.first), { host: this.repoHost, owner: this.repoOwner, repo: this.repoName });
+      if (this.batch.length + parsed.refs.length > MAX_ISSUES) {
+        this.error = "A batch is at most " + MAX_ISSUES + " issues.";
+        return;
+      }
+      const problems = [];
+      const left = [];
+      for (const bad of parsed.invalid) {
+        problems.push(bad.token + ": " + bad.reason);
+        left.push(bad.token);
+      }
+      for (const ref of parsed.refs) {
+        if (this.batch.some((i) => i.number === ref.number)) {
+          problems.push("#" + ref.number + " is already in the batch.");
+          continue;
+        }
+        const r = await gh(this.repo.top, ["issue", "view", String(ref.number), "--json", ISSUE_FIELDS], this.on);
+        if (!r.ok || !r.json) {
+          problems.push("#" + ref.number + ": " + (head(r.err) || "could not read the issue."));
+          left.push(ref.token);
+          continue;
+        }
+        this.batch.push({ number: r.json.number, title: r.json.title || "", url: r.json.url || "", state: r.json.state || "" });
+      }
+      if (!parsed.refs.length && !parsed.invalid.length) this.error = "Type an issue number or its GitHub URL.";
+      else this.error = problems.join(" · ");
+      // What did not make it stays in the field, so nothing is lost.
+      this.first.set_value(left.join(" "));
+    } finally {
+      this.adding = false;
       this.cx.notify();
-      return;
     }
-    const parsed = parseRefs(this.value(this.first), { host: this.repoHost, owner: this.repoOwner, repo: this.repoName });
-    const problems = [];
-    const left = [];
-    for (const bad of parsed.invalid) {
-      problems.push(bad.token + ": " + bad.reason);
-      left.push(bad.token);
-    }
-    for (const ref of parsed.refs) {
-      if (this.batch.some((i) => i.number === ref.number)) {
-        problems.push("#" + ref.number + " is already in the batch.");
-        continue;
-      }
-      const r = await gh(this.repo.top, ["issue", "view", String(ref.number), "--json", ISSUE_FIELDS], this.on);
-      if (!r.ok || !r.json) {
-        problems.push("#" + ref.number + ": " + (head(r.err) || "could not read the issue."));
-        left.push(ref.token);
-        continue;
-      }
-      this.batch.push({ number: r.json.number, title: r.json.title || "", url: r.json.url || "", state: r.json.state || "" });
-    }
-    if (!parsed.refs.length && !parsed.invalid.length) this.error = "Type an issue number or its GitHub URL.";
-    else this.error = problems.join(" · ");
-    // What did not make it stays in the field, so nothing is lost.
-    this.first.set_value(left.join(" "));
-    this.cx.notify();
   }
 
   // The batch's plan: which checkout it belongs in, and who works in it. The
-  // identity is the canonical set of issues, so the same batch always names the
-  // same checkout, whatever order the issues were typed in.
+  // identity is the repository and the canonical set of issues, so the same batch
+  // always names the same checkout, and two batches of two repositories never
+  // share one.
   batchPlan(numbers) {
     const identity = batchIdentity({ host: this.repoHost || "", owner: this.owner || "" }, numbers);
     const branch = identity.branch;
     return {
-      identity, branch, path: this.path(branch),
+      identity, id: identity.id, branch, path: this.path(branch),
       repoTop: this.repo.top,
       commonDir: this.repo.common || "",
       base: this.value(this.second) || "HEAD",
@@ -612,13 +627,16 @@ export default class Github extends View {
     if (made.status !== "ok") throw new Error(made.error);
     this.launch.state = LAUNCH.READY;
     if (!withAgent) {
-      await this.done(plan.path, plan.branch, "One space for " + batchName(numbers) + ".");
+      // Only the checkout: the space of a batch belongs to its agent, and a space
+      // without the batch's tab would look like a launch that never finished.
+      notify({ title: plan.branch + " ready", body: "The checkout of " + batchName(numbers) + " is ready.", level: "success" });
+      this.close();
       return;
     }
     if (!this.agent) throw new Error("Choose an agent to start.");
     // The launch state comes from Herdr, not from a flag: a dialog that was closed
     // and opened again still knows that an agent is already there.
-    const state = launchAgent(this.herdrState(), plan, this.launch.asked ? LAUNCH.REQUESTED : "");
+    const state = await launchAgent(this.herdrState(), plan, exec);
     this.launch.state = state.state;
     if (state.state === LAUNCH.FAILED) throw new Error(state.error || "Herdr did not take the launch.");
     if (state.state === LAUNCH.CONFIRMED) {
@@ -626,12 +644,10 @@ export default class Github extends View {
       return;
     }
     if (state.state === LAUNCH.REQUESTED) {
-      this.launch.asked = true;
-      this.note = batchName(numbers) + ": the agent was asked for, Herdr has not confirmed it yet.";
+      this.note = batchName(numbers) + ": the agent was asked for, Herdr has not confirmed it yet. The claim is kept in the repository, so it is not asked for twice.";
       return;
     }
-    this.launch.asked = true;
-    this.note = "The agent was asked for and nothing confirmed it: look at Herdr before trying again.";
+    this.note = "The agent was asked for and nothing confirmed it: look at Herdr before trying again. To start a new one, give the claim back: git update-ref -d " + launchRef(plan.id) + ".";
   }
 
   async submitBatch(withAgent) {
@@ -677,7 +693,7 @@ export default class Github extends View {
     // The launch state is Herdr's: a dialog that was closed and opened again
     // still knows that an agent is already working in the checkout.
     if (plan) {
-      if (plan.identity.key !== this.launch.key) this.launch = { state: "", asked: false, key: plan.identity.key };
+      if (plan.identity.key !== this.launch.key) this.launch = { state: "", key: plan.identity.key };
       try {
         const seen = inspectLaunch(this.herdrState(), plan);
         if (seen.state) this.launch.state = seen.state;
@@ -713,7 +729,10 @@ export default class Github extends View {
       .child(h_flex().justify_end().gap(8).text_size(11).text_color(t.dim)
         .when(this.busy, (el) => el.child(div().frames(SPINNER, 90)))
         .child(button("gh-batch-checkout", "Create worktree", () => this.submitBatch(false), !numbers.length))
-        .child(button("gh-batch-agent", AGENT_LABEL[state] || "Start agent", () => this.submitBatch(true), !numbers.length || !this.agent || state === LAUNCH.CONFIRMED || state === LAUNCH.REQUESTED))
+        // The button stays enabled while the launch is not confirmed: the claim
+        // in the repository is what keeps a second agent from being started.
+        .child(button("gh-batch-agent", AGENT_LABEL[state] || "Start agent", () => this.submitBatch(true),
+          !numbers.length || !this.agent || state === LAUNCH.CONFIRMED))
         .child(div().child("↵ adds an issue · esc cancel")));
   }
 

@@ -6,7 +6,7 @@ import { view, functionsFrom, events } from "../../../../docs/tests/mod-view.mjs
 
 const main = new URL("./main.js", import.meta.url);
 const chat = functionsFrom(new URL("./chat.js", import.meta.url), {},
-  ["chatKey", "chatOf", "readChats", "mergeChats", "pruneChats", "WEEK", "KEY"]);
+  ["chatKey", "chatOf", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
 const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl"]);
 const hub = functionsFrom(new URL("./hub.js", import.meta.url), {}, ["prLink", "mergedOf"]);
 
@@ -27,7 +27,7 @@ function panel(calls, o = {}) {
   const state = {};
   const store = o.storage ?? storage();
   const mod = view(main, {
-    hub, chat, browser, localStorage: store,
+    hub: o.hub ?? hub, chat, browser, localStorage: store,
     settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
     exec: async (cmd, args) => {
       calls.push([cmd, args]);
@@ -43,7 +43,7 @@ function panel(calls, o = {}) {
     hub: { repo: { name: repo, url: `https://github.com/${repo}`, defaultBranch: "main" },
       prs: { status: "ok", complete: true, data: [{ branch, number, url: `https://github.com/${repo}/pull/${number}` }] } },
     chats: o.chats ?? {},
-    gone: new Set(),
+    gone: chat.readGone(store),
   });
   mod.store = store;
   return mod;
@@ -178,4 +178,38 @@ test("two copies of the panel do not lose each other's chats", async () => {
   const kept = JSON.parse(store.getItem(chat.KEY));
   assert.ok(kept["o/r#7"]);
   assert.ok(kept["o/x#3"]);
+});
+
+test("a chat that was cleared in one copy does not come back in the other", () => {
+  const store = storage();
+  const saved = { "o/r#7": { url: "https://chatgpt.com/c/abc-12345", at: Date.now(), repo: "o/r", pr: 7 } };
+  const one = panel([], { storage: store, chats: saved });
+  const two = panel([], { storage: store, chats: saved });
+  // The first copy forgets the chat.
+  one.clearChat("o/r#7");
+  assert.equal(one.chats["o/r#7"], undefined);
+  // The second copy still has it, and writes what it has.
+  two.writeChats();
+  const kept = JSON.parse(store.getItem(chat.KEY));
+  assert.equal(kept["o/r#7"], undefined, "a cleared chat stays cleared");
+});
+
+test("a chat that is made again after it was cleared is kept", () => {
+  const store = storage();
+  const mod = panel([], { storage: store, chats: { "o/r#7": { url: "u", at: 10, repo: "o/r", pr: 7 } } });
+  mod.clearChat("o/r#7");
+  // The new chat is newer than the deletion, even in the same millisecond.
+  mod.saveChat({ key: "o/r#7", repo: "o/r", pr: 7 }, "new");
+  assert.ok(JSON.parse(store.getItem(chat.KEY))["o/r#7"], "the new chat is a new one");
+});
+
+test("the chat of a branch that is only on the remote is kept", () => {
+  const store = storage();
+  const mod = panel([], { storage: store });
+  mod.chats = { "o/r@feature/x": { url: "u", at: Date.now(), repo: "o/r", branch: "feature/x" } };
+  // The local branch is gone, but the remote branch is still there.
+  mod.heads = [];
+  mod.remotes = [{ name: "origin/feature/x", remote: "origin", branch: "feature/x" }];
+  mod.writeChats();
+  assert.ok(JSON.parse(store.getItem(chat.KEY))["o/r@feature/x"], "the chat of a remote branch is not forgotten");
 });

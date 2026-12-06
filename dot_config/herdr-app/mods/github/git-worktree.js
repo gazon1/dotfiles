@@ -19,7 +19,8 @@ async function run(exec, args, { cwd, on, timeout } = {}) {
 }
 
 // Git could not look at all because the path is not there (as opposed to broken).
-const notThere = (stderr) => /no such file or directory|cannot change to/i.test(stderr);
+// Only git's own words count: a permission denied is not an absent directory.
+const notThere = (stderr) => /no such file or directory/i.test(stderr);
 
 // The worktrees git knows about. A failed listing is an error, never an empty list.
 export const worktrees = async (exec, cwd, on) => {
@@ -69,12 +70,35 @@ export const branchExists = async (exec, cwd, on, branch) => {
   return { status: "error", exists: null, error: r.stderr || "git could not read the branch" };
 };
 
-// Where a branch was made from, as git's own reflog says it.
-export const branchOrigin = async (exec, cwd, on, branch) => {
-  const r = await run(exec, ["reflog", "show", "--format=%gs", "-n", "1", "refs/heads/" + branch], { cwd, on });
-  if (r.code !== 0) return { status: "error", base: null, error: r.stderr || "git could not read the history of the branch" };
-  const m = /^branch: Created from (.+)$/.exec(r.stdout.trim());
-  return { status: "ok", base: m ? m[1].trim() : null, error: "" };
+// A value in the repository's own configuration: where a batch keeps what it must
+// not forget. A value that is not there is "absent", not an error.
+export const readConfig = async (exec, cwd, on, key) => {
+  const r = await run(exec, ["config", "--get", key], { cwd, on });
+  if (r.code === 0) return { status: "ok", value: r.stdout, error: "" };
+  if (r.code === 1 && !r.stderr) return { status: "absent", value: "", error: "" };
+  return { status: "error", value: "", error: r.stderr || "git could not read " + key };
+};
+
+export const writeConfig = async (exec, cwd, on, key, value) => {
+  const r = await run(exec, ["config", key, value], { cwd, on });
+  if (r.code !== 0) return { status: "error", error: r.stderr || "git could not write " + key };
+  return { status: "ok", error: "" };
+};
+
+// Whether one commit is in the history of another: the commit a branch was made
+// from is still there when the ref it was chosen from only moved forward.
+export const isAncestor = async (exec, cwd, on, older, newer) => {
+  const r = await run(exec, ["merge-base", "--is-ancestor", older, newer], { cwd, on });
+  if (r.code === 0) return { status: "ok", yes: true, error: "" };
+  if (r.code === 1 && !r.stderr) return { status: "ok", yes: false, error: "" };
+  return { status: "error", yes: null, error: r.stderr || "git could not compare the commits" };
+};
+
+// The commit a checkout is at.
+export const headSha = async (exec, cwd, on) => {
+  const r = await run(exec, ["rev-parse", "HEAD"], { cwd, on });
+  if (r.code !== 0) return { status: "error", sha: "", error: r.stderr || "git could not read HEAD" };
+  return { status: "ok", sha: r.stdout, error: "" };
 };
 
 // The commit a ref points at: "ok" with it, "absent" when there is none,
@@ -99,7 +123,10 @@ export const createGit = (exec, on) => ({
   worktrees: (cwd) => worktrees(exec, cwd, on),
   inspectCheckout: (path) => inspectCheckout(exec, path, on),
   branchExists: (cwd, branch) => branchExists(exec, cwd, on, branch),
-  branchOrigin: (cwd, branch) => branchOrigin(exec, cwd, on, branch),
   resolveRef: (cwd, ref) => resolveRef(exec, cwd, on, ref),
+  readConfig: (cwd, key) => readConfig(exec, cwd, on, key),
+  writeConfig: (cwd, key, value) => writeConfig(exec, cwd, on, key, value),
+  isAncestor: (cwd, older, newer) => isAncestor(exec, cwd, on, older, newer),
+  headSha: (cwd) => headSha(exec, cwd, on),
   addWorktree: (cwd, opts) => addWorktree(exec, cwd, on, opts),
 });

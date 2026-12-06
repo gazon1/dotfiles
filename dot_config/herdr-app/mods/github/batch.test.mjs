@@ -5,13 +5,13 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { events, functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
-import { parseRefs, batchBranch, batchName, batchPrompt, batchIdentity, canonicalIssues } from "./batch.js";
+import { parseRefs, batchBranch, batchName, batchPrompt, batchIdentity, canonicalIssues, sha256 } from "./batch.js";
 
 const source = name => new URL("./" + name, import.meta.url);
 const util = functionsFrom(source("util.js"), {}, ["msg", "head", "tilde", "ago", "slug", "branchName", "issueNumber", "parseRepo", "branchProblem"]);
-const batch = functionsFrom(source("batch.js"), {}, ["parseRefs", "batchBranch", "batchName", "batchPrompt", "batchIdentity", "canonicalIssues"]);
+const batch = functionsFrom(source("batch.js"), {}, ["parseRefs", "batchBranch", "batchName", "batchPrompt", "batchIdentity", "canonicalIssues", "sha256"]);
 const gitApi = functionsFrom(source("git-worktree.js"), {}, ["createGit"]);
-const flow = functionsFrom(source("batch-workflow.js"), {}, ["launchAgent", "inspectLaunch", "resolveWorktree", "LAUNCH"]);
+const flow = functionsFrom(source("batch-workflow.js"), {}, ["launchAgent", "inspectLaunch", "resolveWorktree", "launchRef", "LAUNCH"]);
 
 // The issues of one batch, as the dialog holds them.
 const ISSUES = [
@@ -91,7 +91,7 @@ function panel(fx, agents = [{ key: "claude", name: "Claude Code", run: ["claude
     repo: { top: fx.root, main: fx.root, name: "repo", common: join(fx.root, ".git") },
     root: fx.worktrees, userHome: fx.base, owner: REPO.owner, repoUrl: "https://github.com/gazon1/dotfiles",
     repoHost: REPO.host, repoOwner: "gazon1", repoName: "dotfiles",
-    batch: [], agents: [], agent: null, launch: { state: "", asked: false, key: "" },
+    batch: [], agents: [], agent: null, launch: { state: "", key: "" },
     note: "", error: "", busy: false, first: input(), second: input("main"),
   });
   return mod;
@@ -149,9 +149,18 @@ test("the batch identity does not depend on the order of the issues", () => {
 });
 
 test("the batch has one branch and one name", () => {
-  assert.equal(batchBranch([2, 5]), "batch-2-5");
+  assert.match(batchBranch([2, 5], "github.com/gazon1/dotfiles#2,5"), /^batch-2-5-[0-9a-f]{12}$/);
   assert.equal(batchName([2, 5]), "#2 #5");
   assert.ok(batchBranch([1, 2, 3, 4, 5]).length <= 40, "the branch name stays short");
+});
+
+test("the hash of a batch is a real one, and the same issues in another repository are another batch", () => {
+  assert.equal(sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  const one = batchIdentity(REPO, [2, 5]);
+  const other = batchIdentity({ host: "github.com", owner: "someone/else" }, [2, 5]);
+  assert.notEqual(one.branch, other.branch, "two repositories never share a branch");
+  assert.notEqual(one.id, other.id, "two repositories never share a checkout");
+  assert.match(one.id, /^[0-9a-f]{12}$/);
 });
 
 test("the task carries every issue reference once, and no issue text", () => {
@@ -168,16 +177,17 @@ test("the task carries every issue reference once, and no issue text", () => {
 test("one batch of two issues makes one checkout and one agent", async t => {
   const fx = fixture(t);
   const p = panel(fx);
+  const branch = batchIdentity(REPO, [2, 5]).branch;
   p.batch = [...ISSUES];
   p.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
   await p.createBatch(true);
   assert.equal(count(fx), 1, "one worktree for the batch");
-  assert.ok(existsSync(join(fx.worktrees, "repo", "batch-2-5")));
+  assert.ok(existsSync(join(fx.worktrees, "repo", branch)));
   const made = fx.state.runs.filter((s) => s.name === "space.new");
   assert.equal(made.length, 1, "one space for the batch");
   assert.deepEqual(made[0].args.argv, ["claude"]);
   assert.equal(made[0].args.tab, "#2 #5", "the batch is in the tab's name");
-  assert.equal(made[0].args.folder, join(fx.worktrees, "repo", "batch-2-5"));
+  assert.equal(made[0].args.folder, join(fx.worktrees, "repo", branch));
   assert.match(made[0].args.task, /#2 https:\/\/github\.com\/gazon1\/dotfiles\/issues\/2/);
   assert.equal(p.launch.state, "launch-requested", "a launch that was asked for is not a success");
   assert.doesNotMatch(p.note, /Agent started/);
@@ -196,6 +206,23 @@ test("a second dialog of the same batch starts no second agent", async t => {
   assert.equal(count(fx), 1, "the checkout is reused");
   assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1, "one agent for one batch");
   assert.equal(second.launch.state, "launch-requested");
+});
+
+test("a second dialog starts no second agent while Herdr has not shown the space", async t => {
+  const fx = fixture(t);
+  const first = panel(fx);
+  first.batch = [...ISSUES];
+  first.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
+  await first.createBatch(true);
+  // Herdr has not registered the space yet: the claim in the repository is what
+  // keeps the second dialog from asking again.
+  fx.state.spaces = [];
+  const second = panel(fx);
+  second.batch = [...ISSUES];
+  second.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
+  await second.createBatch(true);
+  assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1, "one agent for one batch");
+  assert.equal(second.launch.state, "launch-unknown", "nothing shows the launch, so nobody can say what it became");
 });
 
 test("a reopened dialog knows that an agent is already there", async t => {
@@ -230,8 +257,8 @@ test("a checkout can be made without an agent", async t => {
   p.batch = [...ISSUES];
   await p.createBatch(false);
   assert.equal(count(fx), 1);
-  assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1);
-  assert.equal(fx.state.runs[0].args.argv, undefined, "no agent is started");
+  assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 0,
+    "a space without the batch's tab would look like a launch that never finished");
 });
 
 test("a failed checkout keeps the batch and starts no agent", async t => {

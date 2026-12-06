@@ -199,8 +199,8 @@ export default class GitPanel extends View {
     // The chats of the pull requests, kept: the same review, continued. What is stored
     // there is read back and checked: a damaged store is no chats at all.
     this.chats = chat.readChats(localStorage);
-    // The chats that were forgotten here, so that another copy's chats are not brought back.
-    this.gone = new Set();
+    // The chats that were forgotten, so that another copy's chats are not brought back.
+    this.gone = chat.readGone(localStorage);
     this.message = "";
     this.input = TextareaState.new({ placeholder: "Commit message" });
     this.input.set_auto_grow(1, 9);
@@ -633,7 +633,9 @@ export default class GitPanel extends View {
             const empty = name === "runs" || name === "releases" ? {} : [];
             next[name] = part.status === "ok" ? part : { status: "error", error: part.error, data: was[name]?.data ?? empty };
           }
-          next.running = data.running;
+          // A failed read of the runs says nothing about them: the last known state
+          // stays, so a failed request does not look like an idle repository.
+          next.running = next.runs.status === "ok" ? data.running : (was.running ?? false);
           this.hub = next; this.hubRoot = root;
           this.writeChats();
           this.keepHub(root, on);
@@ -1119,18 +1121,22 @@ export default class GitPanel extends View {
   clearChat(key) {
     const which = key ?? this.chatKey();
     if (!which || !(this.chats ?? {})[which]) return;
-    const { [which]: gone, ...rest } = this.chats;
+    const { [which]: forgotten, ...rest } = this.chats;
     this.chats = rest;
     // It stays forgotten: what another copy of the panel has is not brought back.
-    this.gone.add(which);
+    // The deletion is newer than the chat it forgets, even in the same millisecond.
+    this.gone[which] = Math.max(Date.now(), (forgotten?.at ?? 0) + 1);
     this.writeChats();
   }
 
   // Remember the chat of this pull request, under the pull request the review was made for.
   saveChat(ctx, url) {
     if (!ctx?.key || !url) return;
-    this.gone.delete(ctx.key);
-    this.chats = { ...(this.chats ?? {}), [ctx.key]: { url, at: Date.now(), repo: ctx.repo ?? null,
+    // A new chat is newer than any deletion of it: the chat is a new one.
+    const at = Math.max(Date.now(), (this.gone?.[ctx.key] ?? 0) + 1);
+    this.gone = { ...(this.gone ?? {}) };
+    delete this.gone[ctx.key];
+    this.chats = { ...(this.chats ?? {}), [ctx.key]: { url, at, repo: ctx.repo ?? null,
       pr: ctx.pr ?? null, branch: ctx.branch ?? null } };
     this.writeChats();
   }
@@ -1144,18 +1150,29 @@ export default class GitPanel extends View {
     // Another copy of the panel may have saved a chat while this one worked: the chats are
     // read again and put together, and the newer of the two records of a chat wins.
     const together = chat.mergeChats(chat.readChats(localStorage), this.chats);
-    for (const id of this.gone ?? []) delete together[id];
-    const pruned = chat.pruneChats(together, {
+    // The deletions are shared too: a chat that was cleared in one copy stays cleared
+    // in the others, until a new chat of it is made.
+    const gone = chat.mergeGone(chat.readGone(localStorage), this.gone);
+    for (const id of Object.keys(gone)) if (Date.now() - gone[id] > chat.WEEK) delete gone[id];
+    const kept = chat.applyGone(together, gone);
+    const pruned = chat.pruneChats(kept, {
       now: Date.now(), repo: this.hub?.repo?.name ?? null,
       // The whole list of the open pull requests, or null when it is not known: a list that
       // was cut short says nothing about the pull requests outside it.
       openPrs: prs?.status === "ok" && prs.complete ? prs.data.map((p) => p.number) : null,
       mergedPrs: merged?.status === "ok" ? merged.data.map((p) => p.number) : null,
-      branches: this.heads?.length ? [...this.heads.map((b) => b.name), ...(this.remotes ?? []).map((r) => r.name)] : null,
+      // The name of a branch, not the name of the remote ref it came from: the chat of
+      // "origin/feature/x" belongs to "feature/x".
+      branches: this.heads?.length || this.remotes?.length
+        ? [...this.heads.map((b) => b.name), ...(this.remotes ?? []).map((r) => r.branch ?? r.name)]
+        : null,
     });
     const text = JSON.stringify(pruned);
     this.chats = pruned;
+    this.gone = gone;
     if (text !== localStorage.getItem(chat.KEY)) localStorage.setItem(chat.KEY, text);
+    const deleted = JSON.stringify(gone);
+    if (deleted !== localStorage.getItem(chat.GONE_KEY)) localStorage.setItem(chat.GONE_KEY, deleted);
   }
 
   // The link of the chat that was just made: the tab's URL, once it has one.
@@ -1500,10 +1517,13 @@ export default class GitPanel extends View {
     this.merged = { branch, sha, pr: null };
     try {
       const list = await hub.mergedOfBranch(root, on, branch);
+      // The branch may have changed while the answer was on its way: an old answer
+      // does not belong to the branch that is shown now.
+      if (this.merged?.branch !== branch || this.merged?.sha !== sha) return;
       this.merged = { branch, sha, pr: hub.mergedOf(list, branch, sha) };
     } catch {
       // The question was not answered: it is asked again later, and no badge is shown.
-      this.merged = null;
+      if (this.merged?.branch === branch && this.merged?.sha === sha) this.merged = null;
     }
     cx?.notify();
   }

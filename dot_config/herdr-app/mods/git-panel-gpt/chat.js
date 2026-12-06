@@ -7,6 +7,9 @@
 export const WEEK = 7 * 24 * 60 * 60 * 1000;
 // The key of the storage: namespaced and versioned, so that another mod cannot take it.
 export const KEY = "git-panel-gpt.chats.v1";
+// The key of the deletions: a chat that was forgotten stays forgotten, also in the
+// other copies of the panel.
+export const GONE_KEY = "git-panel-gpt.gone.v1";
 
 // The chat of one pull request, or of a branch when there is no pull request yet.
 export function chatKey(repo, pr, branch) {
@@ -58,6 +61,47 @@ export function mergeChats(a, b) {
     if (!chat) continue;
     const was = out[id];
     if (!was || chat.at >= was.at) out[id] = chat;
+  }
+  return out;
+}
+
+// The chats that were forgotten, and when they were forgotten.
+export function readGone(storage, key = GONE_KEY) {
+  let text = null;
+  try { text = storage?.getItem(key); } catch { return {}; }
+  if (!text) return {};
+  let value = null;
+  try { value = JSON.parse(text); } catch { return {}; }
+  const out = {};
+  for (const [id, at] of Object.entries(value && typeof value === "object" ? value : {})) {
+    if (typeof at === "number" && Number.isFinite(at)) out[id] = at;
+  }
+  return out;
+}
+
+// Two copies of the deletions put together: for a chat deleted in both, the newer
+// deletion wins.
+export function mergeGone(a, b) {
+  const out = { ...(a ?? {}) };
+  for (const [id, at] of Object.entries(b ?? {})) {
+    if (typeof at !== "number" || !Number.isFinite(at)) continue;
+    if (!(id in out) || at >= out[id]) out[id] = at;
+  }
+  return out;
+}
+
+// The chats that were not forgotten: a deletion wins over a chat that is older
+// than it, and loses over a chat that came after it.
+export function applyGone(chats, gone) {
+  const out = {};
+  for (const [id, entry] of Object.entries(chats ?? {})) {
+    const chat = chatOf(entry);
+    if (!chat) continue;
+    const at = gone?.[id];
+    // A deletion wins over a chat that is not newer than it; a chat made after
+    // the deletion is a new one.
+    if (typeof at === "number" && at >= chat.at) continue;
+    out[id] = chat;
   }
   return out;
 }
