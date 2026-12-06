@@ -7,11 +7,9 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import {
-  run, props, closeOverlay, theme, panes, exec, home, appHome,
-  readTextFile, notify, checking, window, openOverlay,
-} from "herdr";
+import { run, props, closeOverlay, theme, panes, exec, home, appHome, readTextFile, notify, checking, window, openOverlay, knownAgents } from "herdr";
 import { msg, head, tilde, ago, slug, branchName, issueNumber, parseRepo, badBranch } from "./util.js";
+import { parseRefs, batchBranch, batchName, batchPrompt } from "./batch.js";
 
 const PR_FIELDS = "number,title,state,isDraft,url,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,closingIssuesReferences";
 const CHECK_FIELDS = "name,state,bucket,link";
@@ -95,6 +93,12 @@ export default class Github extends View {
     this.token = 0;
     this.refs = [];
     this.issue = null;
+    // The batch: the issues of one work session, its agent and what was said of it.
+    this.batch = [];
+    this.agents = [];
+    this.agent = null;
+    this.launched = false;
+    this.note = "";
     if (this.part === "panel") this.startPanel(cx);
     else this.startDialog(cx);
   }
@@ -187,7 +191,7 @@ export default class Github extends View {
   // A dialog over the panel, carrying the checkout it should work on.
   ask(part) {
     const p = this.place();
-    const size = { issue: [560, 500], base: [560, 450], clone: [520, 380] }[part];
+    const size = { issue: [560, 500], base: [560, 450], clone: [520, 380], batch: [620, 620] }[part];
     openOverlay({
       mod: "github", kind: "dialog", width: size[0], height: size[1],
       props: { part, folder: (p && p.cwd) || this.folder, machine: this.on },
@@ -216,6 +220,7 @@ export default class Github extends View {
     return h_flex().h(42).px(10).gap(2).flex_none().items_center().border_t(1).border_color(t.border)
       .child(action("gh-new-base", "base", "New worktree"))
       .child(action("gh-new-issue", "issue", "From issue"))
+      .child(action("gh-new-batch", "batch", "From issues"))
       .child(action("gh-new-clone", "clone", "Clone repo"))
       .child(div().flex_1())
       .when(Boolean(d && d.at), (el) => el.child(div().pr(6).text_size(10.5).text_color(t.dim).child(ago(d.at))));
@@ -308,6 +313,7 @@ export default class Github extends View {
       issue: ["issue number or URL", "base ref (default branch)"],
       base: ["branch name", "base ref (HEAD)"],
       clone: ["owner/repo, HTTPS or SSH URL", "clone into"],
+      batch: ["issue numbers or URLs", "base ref (default branch)"],
     }[this.part];
     this.first = InputState.new({ placeholder: labels[0] });
     this.second = InputState.new({ placeholder: labels[1] });
@@ -332,6 +338,13 @@ export default class Github extends View {
         } else if (this.part === "issue") {
           const info = await gh(this.repo.top, ["repo", "view", "--json", "defaultBranchRef"], this.on);
           this.second.set_value((info.json && info.json.defaultBranchRef && info.json.defaultBranchRef.name) || "main");
+        } else if (this.part === "batch") {
+          const info = await gh(this.repo.top, ["repo", "view", "--json", "nameWithOwner,url,defaultBranchRef"], this.on);
+          const json = info.json || {};
+          this.owner = json.nameWithOwner || "";
+          this.repoUrl = (json.url || "").replace(/\/+$/, "");
+          this.second.set_value((json.defaultBranchRef && json.defaultBranchRef.name) || "main");
+          await this.loadAgents();
         } else {
           this.second.set_value("HEAD");
           this.refs = await refs(this.repo.top, this.on);
@@ -447,6 +460,7 @@ export default class Github extends View {
   onEnter() {
     if (this.busy) return;
     if (this.part === "issue" && !this.issue) this.cx.spawn(() => this.readIssue());
+    else if (this.part === "batch") this.cx.spawn(() => this.addIssues());
     else this.submit();
   }
 
@@ -473,6 +487,152 @@ export default class Github extends View {
     this.cx.notify();
   }
 
+  // ---- the batch: several issues, one checkout, one agent ----
+
+  // The agents that can be started here. A failed check is an error, not an empty list.
+  async loadAgents() {
+    try {
+      const list = await knownAgents({ on: this.on });
+      this.agents = list.filter((a) => a.installed);
+      if (!this.agents.length) this.error = "No agent is installed on " + (this.on || "this machine") + ".";
+      else if (!this.agent) this.agent = this.agents[0];
+    } catch (e) {
+      this.agents = [];
+      this.error = "Could not ask which agents are installed: " + msg(e);
+    }
+    this.cx.notify();
+  }
+
+  // The issues in the field join the batch. One repository: an issue of another one is refused.
+  async addIssues() {
+    const refs = parseRefs(this.value(this.first));
+    if (!refs.length) {
+      this.error = "Type an issue number or its GitHub URL.";
+      this.cx.notify();
+      return;
+    }
+    for (const ref of refs) {
+      if (ref.repo && this.owner && ref.repo !== this.owner) {
+        this.error = "#" + ref.number + " is in " + ref.repo + ": a batch stays in one repository.";
+        continue;
+      }
+      if (this.batch.some((i) => i.number === ref.number)) {
+        this.error = "#" + ref.number + " is already in the batch.";
+        continue;
+      }
+      const r = await gh(this.repo.top, ["issue", "view", String(ref.number), "--json", ISSUE_FIELDS], this.on);
+      if (!r.ok || !r.json) {
+        this.error = head(r.err) || ("Could not read issue #" + ref.number + ".");
+        continue;
+      }
+      this.batch.push({ number: r.json.number, title: r.json.title || "", url: r.json.url || "", state: r.json.state || "" });
+      this.error = "";
+    }
+    this.first.set_value("");
+    this.cx.notify();
+  }
+
+  // One checkout for the whole batch, and one agent in it. A checkout that is already there
+  // is reused, so a retry after a failed launch does not make a second one.
+  async createBatch(withAgent) {
+    if (!this.repo) throw new Error("This folder is not a git repository: open one first.");
+    if (!this.batch.length) throw new Error("Add at least one issue to the batch.");
+    // The task names the repository and every issue by its URL: both come from GitHub.
+    if (!this.owner || !this.repoUrl) throw new Error("Could not read the repository's address from GitHub.");
+    const numbers = this.batch.map((i) => i.number);
+    const branch = batchBranch(numbers);
+    if (badBranch(branch)) throw new Error("That is not a valid git branch name.");
+    const path = this.path(branch);
+    const base = this.value(this.second) || "HEAD";
+    const listed = await git(this.repo.top, ["worktree", "list", "--porcelain"], this.on);
+    const there = listed.ok && listed.out.split("\n").some((line) => line === "worktree " + path);
+    if (!there) {
+      const exists = await git(this.repo.top, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch], this.on);
+      const args = exists.ok ? ["worktree", "add", path, branch] : ["worktree", "add", "-b", branch, path, base];
+      const made = await git(this.repo.top, args, this.on, 600_000);
+      if (!made.ok) throw new Error(head(made.err) || "git worktree add failed.");
+    }
+    if (!withAgent) {
+      await this.done(path, branch, "One space for " + batchName(numbers) + ".");
+      return;
+    }
+    if (!this.agent) throw new Error("Choose an agent to start.");
+    if (this.launched) throw new Error("An agent was already started for this batch.");
+    // One space, one tab, one agent: the whole batch in its first message.
+    run("space.new", { folder: path, machine: this.on || "", tab: batchName(numbers), argv: this.agent.run, task: batchPrompt(this.owner, this.repoUrl, numbers) });
+    this.launched = true;
+    this.note = batchName(numbers) + ": one agent for " + numbers.length + " issue(s), in " + tilde(path, this.userHome) + ".";
+  }
+
+  async submitBatch(withAgent) {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = "";
+    this.note = "";
+    this.cx.notify();
+    try { await this.createBatch(withAgent); }
+    catch (e) { this.error = msg(e); }
+    this.busy = false;
+    this.cx.notify();
+  }
+
+  // One issue of the batch: its number, title, state and URL, and the way out of it.
+  batchRow(t, issue) {
+    return v_flex().id("gh-batch-" + issue.number).gap(1).rounded(6).px(6).py(4).bg(t.raised)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("#" + issue.number))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(issue.title))
+        .child(div().flex_none().text_size(10.5).text_color(t.dim).child(issue.state))
+        .child(div().id("gh-batch-remove-" + issue.number).flex_none().cursor_pointer().text_size(11).text_color(t.dim)
+          .hover((s) => s.text_color(t.foreground))
+          .on_click(() => { this.batch = this.batch.filter((i) => i.number !== issue.number); this.cx.notify(); })
+          .child("✕")))
+      .child(div().pl(2).text_size(10.5).text_color(t.dim).child(issue.url));
+  }
+
+  // One agent to start, the chosen one marked.
+  agentRow(t, agent) {
+    const chosen = this.agent && this.agent.key === agent.key;
+    return h_flex().id("gh-agent-" + agent.key).h(22).px(6).gap(8).items_center().rounded(5).text_size(11.5)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(chosen, (el) => el.bg(t.selected))
+      .on_click(() => { this.agent = agent; this.error = ""; this.cx.notify(); })
+      .child(div().flex_none().text_color(chosen ? t.foreground : t.dim).child(agent.key))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(agent.name));
+  }
+
+  renderBatch(t) {
+    const numbers = this.batch.map((i) => i.number);
+    const branch = numbers.length ? batchBranch(numbers) : "";
+    const path = branch && this.root ? tilde(this.path(branch), this.userHome) : "";
+    const button = (id, label, action, off) => h_flex().id(id).h(30).px(11).flex_none().items_center().rounded(7).text_size(12)
+      .bg(off ? t.raised : t.solid).text_color(off ? t.dim : t.solid_foreground)
+      .when(!off, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .on_click(() => { if (!off) action(); })
+      .child(label);
+    return v_flex().id("gh-batch").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .size_full().p(16).gap(10).bg(t.popover).text_size(13)
+      .child(div().font_semibold().text_color(t.foreground).child("One agent for a batch of issues"))
+      .child(div().text_size(12).text_color(t.muted).child("The whole batch gets one checkout and one agent. The agent fetches the issues itself."))
+      .child(this.field(t, this.first, "Issues", "↵ adds them to the batch"))
+      .child(v_flex().flex_1().min_h(0).overflow_y_scroll().gap(6)
+        .when(!this.batch.length, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("No issue in the batch yet.")))
+        .children(this.batch.map((issue) => this.batchRow(t, issue))))
+      .child(this.field(t, this.second, "Base ref", "local branch, remote branch or tag"))
+      .child(div().text_size(11).text_color(t.dim).child(branch ? "branch " + branch + (path ? " · worktree " + path : "") : "the branch is named after the issues"))
+      .child(v_flex().gap(2)
+        .child(div().text_size(11).text_color(t.dim).child("AGENT"))
+        .when(!this.agents.length, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("No installed agent was found.")))
+        .children(this.agents.map((agent) => this.agentRow(t, agent))))
+      .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.error)))
+      .when(Boolean(this.note), (el) => el.child(div().text_size(12).text_color(t.done).child(this.note)))
+      .child(h_flex().justify_end().gap(8).text_size(11).text_color(t.dim)
+        .when(this.busy, (el) => el.child(div().frames(SPINNER, 90)))
+        .child(button("gh-batch-checkout", "Create worktree", () => this.submitBatch(false), !numbers.length || this.launched))
+        .child(button("gh-batch-agent", this.launched ? "Agent started" : "Start agent", () => this.submitBatch(true), !numbers.length || !this.agent || this.launched))
+        .child(div().child("↵ adds an issue · esc cancel")));
+  }
+
   field(t, input, label, hint) {
     return v_flex().gap(4)
       .child(h_flex().gap(6)
@@ -482,6 +642,7 @@ export default class Github extends View {
   }
 
   renderDialog(t) {
+    if (this.part === "batch") return this.renderBatch(t);
     const title = { issue: "Worktree from GitHub issue", base: "New worktree", clone: "Workspace from GitHub" }[this.part];
     const detail = {
       issue: "gh issue develop makes the branch, links it to the issue and checks it out.",
