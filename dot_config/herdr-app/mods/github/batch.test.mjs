@@ -68,7 +68,7 @@ function fixture(t) {
 
 // The dialog, with the services it uses.
 function panel(fx, agents = [{ key: "claude", name: "Claude Code", run: ["claude"], installed: true }]) {
-  const { cx } = events();
+  const { cx, settle } = events();
   const host = {
     ...util, ...batch, ...gitApi, ...flow,
     URL,
@@ -94,7 +94,7 @@ function panel(fx, agents = [{ key: "claude", name: "Claude Code", run: ["claude
   };
   const mod = view(source("main.js"), host);
   Object.assign(mod, {
-    cx, part: "batch", on: null,
+    cx, settle, part: "batch", on: null,
     repo: { top: fx.root, main: fx.root, name: "repo", common: join(fx.root, ".git") },
     root: fx.worktrees, userHome: fx.base, owner: REPO.owner, repoUrl: "https://github.com/gazon1/dotfiles",
     repoHost: REPO.host, repoOwner: "gazon1", repoName: "dotfiles",
@@ -143,6 +143,19 @@ test("a URL of another host, a number that is too large, and an http URL are ref
   const plain = parseRefs("http://github.com/gazon1/dotfiles/issues/3", OPTIONS);
   assert.equal(plain.refs.length, 0);
   assert.match(plain.invalid[0].reason, /only https/);
+});
+
+test("the address of an Enterprise server with a port is read as it is written", () => {
+  const enterprise = { host: "git.example.com:8443", owner: "gazon1", repo: "dotfiles" };
+  const parsed = parseRefs("https://git.example.com:8443/gazon1/dotfiles/issues/3", enterprise);
+  assert.deepEqual(parsed.refs.map((r) => r.number), [3], "the port is part of the address");
+  // The same server without the port is another address.
+  const other = parseRefs("https://git.example.com/gazon1/dotfiles/issues/3", enterprise);
+  assert.equal(other.refs.length, 0);
+  assert.match(other.invalid[0].reason, /not a URL of/);
+  // The default port of https is the same port as no port at all.
+  const plain = parseRefs("https://git.example.com/gazon1/dotfiles/issues/3", { host: "git.example.com:443", owner: "gazon1", repo: "dotfiles" });
+  assert.deepEqual(plain.refs.map((r) => r.number), [3]);
 });
 
 test("the batch identity does not depend on the order of the issues", async () => {
@@ -244,6 +257,26 @@ test("a second dialog of the same batch starts no second agent", async t => {
   assert.equal(count(fx), 1, "the checkout is reused");
   assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1, "one agent for one batch");
   assert.equal(second.launch.state, "launch-unknown", "the tab is there and no agent is in it: nobody can say what it became");
+});
+
+test("another set of issues is another batch: what was known about the old one is dropped", async t => {
+  const fx = fixture(t);
+  const p = panel(fx);
+  p.batch = [...ISSUES];
+  p.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
+  await p.createBatch(p.cx, true);
+  assert.equal(p.launch.state, "launch-requested");
+  // The plan of these issues is made, and the state of the launch belongs to it.
+  p.planFor(p.cx, [2, 5]);
+  await p.settle();
+  assert.ok(p.plan, "the plan of the batch is there");
+  // Another issue joins the batch: it is another batch, and the claim of the old
+  // one is not this one's claim.
+  p.batch = [...ISSUES, { number: 7, title: "Third issue", url: "https://github.com/gazon1/dotfiles/issues/7", state: "OPEN" }];
+  const plan = p.planFor(p.cx, [2, 5, 7]);
+  assert.equal(plan, null, "the plan of the new batch is not ready yet");
+  assert.equal(p.launch.state, "", "the state of the old batch is dropped");
+  assert.equal(p.launch.key, "", "the claim of the old batch is not this one's claim");
 });
 
 test("a second dialog starts no second agent while Herdr has not shown the space", async t => {

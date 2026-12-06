@@ -11,7 +11,7 @@ import { run, props, closeOverlay, theme, panes, exec, home, appHome, readTextFi
 import { msg, head, tilde, ago, slug, branchName, issueNumber, parseRepo, branchProblem } from "./util.js";
 import { parseRefs, batchName, batchPrompt, batchIdentity, canonicalIssues } from "./batch.js";
 import { createGit } from "./git-worktree.js";
-import { launchAgent, inspectLaunch, resolveWorktree, launchRef, LAUNCH } from "./batch-workflow.js";
+import { launchAgent, inspectLaunch, resolveWorktree, releaseClaim as releaseClaimRef, LAUNCH } from "./batch-workflow.js";
 
 const PR_FIELDS = "number,title,state,isDraft,url,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,closingIssuesReferences";
 const CHECK_FIELDS = "name,state,bucket,link";
@@ -649,6 +649,14 @@ export default class Github extends View {
     const key = numbers.join(",");
     if (this.planKey === key) return this.plan;
     if (this.planWait === key) return null;
+    // Another set of issues is another batch: what was known about the old one
+    // says nothing about this one, and its claim is not this one's claim.
+    if (this.planKey) {
+      this.plan = null;
+      this.planKey = "";
+      this.launch = { state: "", key: "", at: 0 };
+      this.release = "";
+    }
     this.planWait = key;
     cx.spawn(async (cx) => {
       let plan = null;
@@ -715,7 +723,7 @@ export default class Github extends View {
     // Herdr is not working on the launch and no agent was made - and then only
     // the claim that is still there, compared and swapped like any other ref.
     this.release = "ask";
-    this.note = "The agent was asked for and nothing confirmed it. Look at Herdr first: if no agent is working there and no launch is being processed, the claim can be given back - otherwise a second agent may start.";
+    this.note = "The agent was asked for and nothing confirmed it. The claim stays: it is what keeps a second agent from being started. Look at Herdr - if the tab of the batch is there, close it there first, then the claim can be given back by hand.";
   }
 
   // Give the claim of the launch back: the person says that Herdr is not
@@ -729,21 +737,22 @@ export default class Github extends View {
     cx.spawn(async (cx) => {
       try {
         const plan = this.plan;
-        // Herdr is asked once more, right now: an agent that started while the
-        // person was looking must not get a second one.
-        const seen = inspectLaunch(this.herdrState(), plan);
-        if (seen.state === LAUNCH.CONFIRMED) throw new Error("An agent is working in this checkout now: the claim stays.");
+        if (!plan) throw new Error("The batch is not ready yet.");
+        // The claim belongs to one batch: the claim of another one is not given
+        // back by this button.
+        if (!this.launch.key || plan.identity.key !== this.launch.key) {
+          throw new Error("The batch changed: the claim of another batch is not given back.");
+        }
         const git = createGit(exec, this.on);
-        const ref = launchRef(plan.id);
-        const claim = await git.readRef(plan.repoTop, ref);
-        if (claim.status !== "ok") throw new Error("There is no claim to give back.");
-        const given = await git.deleteRef(plan.repoTop, ref, claim.sha);
-        if (given.status === "taken") throw new Error("The claim was changed while you were looking at it: it was not removed.");
+        // Herdr is asked once more, right now, and the workflow decides whether
+        // the claim may be given back: an agent that started while the person
+        // was looking, or a tab of the batch without an agent in it, keeps it.
+        const given = await releaseClaimRef(this.herdrState(), git, plan);
         if (given.status !== "ok") throw new Error(given.error);
         this.launch.state = LAUNCH.READY;
         this.launch.at = 0;
         this.release = "";
-        this.note = "The claim is gone: the agent can be started again. Close the tab of the batch in Herdr first, if it is still there.";
+        this.note = "The claim is gone: a second agent may start now. Look at Herdr before you press Start agent again.";
       } catch (e) {
         this.error = msg(e);
       }
@@ -840,7 +849,7 @@ export default class Github extends View {
       .when(state === LAUNCH.UNKNOWN, (el) => el.child(this.release === "ask"
         ? v_flex().gap(4).rounded(6).border(1).border_color(t.dim).p(8)
           .child(div().text_size(11.5).text_color(t.foreground).child("Give the claim back?"))
-          .child(div().text_size(11).text_color(t.dim).child("Only when no agent is working in this checkout and Herdr is not processing this launch. Otherwise a second agent may start."))
+          .child(div().text_size(11).text_color(t.dim).child("Only when Herdr shows nothing of this batch: an agent in the tab of the batch, or the tab itself, keeps the claim. Git cannot ask Herdr at the same moment, so a launch that is being processed right now may not be seen - and a second agent may start."))
           .child(h_flex().gap(8)
             .child(button("gh-batch-release-yes", "Give it back", (cx) => this.releaseClaim(cx), this.busy))
             .child(button("gh-batch-release-no", "Keep it", (cx) => { this.release = ""; cx.notify(); }, false)))
@@ -857,7 +866,7 @@ export default class Github extends View {
         // The button stays enabled while the launch is not confirmed: the claim
         // in the repository is what keeps a second agent from being started.
         .child(button("gh-batch-agent", AGENT_LABEL[state] || "Start agent", (cx) => this.submitBatch(cx, true),
-          !numbers.length || !this.agent || state === LAUNCH.CONFIRMED))
+          !numbers.length || !this.agent || !plan || state === LAUNCH.CONFIRMED))
         .child(div().child("↵ adds an issue · esc cancel")));
   }
 

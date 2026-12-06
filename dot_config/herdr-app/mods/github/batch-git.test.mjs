@@ -50,14 +50,14 @@ test("the checkout is made from the commit that was checked, and the base is wri
   const made = await flow.resolveWorktree(fx.api, fx.plan);
   assert.equal(made.status, "ok", made.error);
   assert.equal(fx.git("-C", fx.plan.path, "rev-parse", "HEAD"), sha, "the checkout is at the checked commit");
-  assert.equal(fx.git("rev-parse", flow.batchRef(fx.plan.id)), sha, "the base of the batch is in the repository");
+  assert.equal(fx.git("rev-parse", flow.batchRef(fx.plan.id, fx.plan.base)), sha, "the base of the batch is in the repository");
 });
 
 test("a run that was interrupted after the base was written down is continued", async t => {
   const fx = fixture(t);
   const sha = fx.git("rev-parse", "main");
   // The base is written down, and then the process is gone.
-  fx.git("update-ref", flow.batchRef(fx.plan.id), sha, "");
+  fx.git("update-ref", flow.batchRef(fx.plan.id, fx.plan.base), sha, "");
   const made = await flow.resolveWorktree(fx.api, fx.plan);
   assert.equal(made.status, "ok", made.error);
   assert.equal(fx.git("-C", fx.plan.path, "branch", "--show-current"), fx.plan.branch);
@@ -67,7 +67,7 @@ test("a run that was interrupted after the base was written down is continued", 
 test("a run that was interrupted after the branch was made is continued", async t => {
   const fx = fixture(t);
   const sha = fx.git("rev-parse", "main");
-  fx.git("update-ref", flow.batchRef(fx.plan.id), sha, "");
+  fx.git("update-ref", flow.batchRef(fx.plan.id, fx.plan.base), sha, "");
   fx.git("branch", fx.plan.branch, sha);
   const made = await flow.resolveWorktree(fx.api, fx.plan);
   assert.equal(made.status, "ok", made.error);
@@ -117,7 +117,17 @@ test("another base ref is refused: the base does not change silently", async t =
   fx.git("worktree", "remove", fx.plan.path);
   const again = await flow.resolveWorktree(fx.api, { ...fx.plan, base: "other" });
   assert.equal(again.status, "conflict");
-  assert.match(again.error, /was rewritten|another base/);
+  assert.match(again.error, /made from main, not from other/);
+});
+
+test("a base that only moved forward continues the batch", async t => {
+  const fx = fixture(t);
+  assert.equal((await flow.resolveWorktree(fx.api, fx.plan)).status, "ok");
+  // The base moved forward: the commit of the batch is still in it.
+  fx.git("commit", "-qm", "Second", "--allow-empty");
+  fx.git("worktree", "remove", fx.plan.path);
+  const again = await flow.resolveWorktree(fx.api, fx.plan);
+  assert.equal(again.status, "ok", again.error);
 });
 
 test("the claim on the launch is made once, and two dialogs ask Herdr once", async t => {
@@ -153,7 +163,7 @@ test("a repository of SHA-256 holds the base and the claim as well", async t => 
   assert.equal(sha.length, 64, "the commit is a SHA-256 one");
   const made = await flow.resolveWorktree(fx.api, fx.plan);
   assert.equal(made.status, "ok", made.error);
-  assert.equal(fx.git("rev-parse", flow.batchRef(fx.plan.id)), sha);
+  assert.equal(fx.git("rev-parse", flow.batchRef(fx.plan.id, fx.plan.base)), sha);
   const runs = [];
   const herdr = { spaces: () => [], agents: () => [], run: (name, args) => runs.push({ name, args }) };
   const first = await flow.launchAgent(herdr, fx.plan, fx.api);
@@ -192,7 +202,7 @@ test("the worktrees cannot be read: an error, not an empty list", async t => {
 
 test("the base cannot be read: an error, not an absent base", async t => {
   const fx = fixture(t);
-  const api = gitApi.createGit(refusing(fx.exec, (args) => args[0] === "rev-parse" && args[3] === flow.batchRef(fx.plan.id)), "");
+  const api = gitApi.createGit(refusing(fx.exec, (args) => args[0] === "for-each-ref"), "");
   const made = await flow.resolveWorktree(api, fx.plan);
   assert.equal(made.status, "error");
 });
@@ -221,7 +231,7 @@ test("the checkout fails and the branch is there: the branch is kept, and no sec
   const fx = fixture(t);
   const sha = fx.git("rev-parse", "main");
   // The base is written down and the branch is made, and then the checkout fails.
-  fx.git("update-ref", flow.batchRef(fx.plan.id), sha, "");
+  fx.git("update-ref", flow.batchRef(fx.plan.id, fx.plan.base), sha, "");
   fx.git("branch", fx.plan.branch, sha);
   const api = gitApi.createGit(refusing(fx.exec, (args) => args[0] === "worktree" && args[1] === "add"), "");
   const made = await flow.resolveWorktree(api, fx.plan);

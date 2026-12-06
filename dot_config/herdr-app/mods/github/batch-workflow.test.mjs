@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 
 const source = name => new URL("./" + name, import.meta.url);
-const flow = functionsFrom(source("batch-workflow.js"), {}, ["resolveWorktree", "findSpace", "inspectLaunch", "launchAgent", "launchRef", "batchRef", "LAUNCH", "STATE"]);
+const flow = functionsFrom(source("batch-workflow.js"), {}, ["resolveWorktree", "findSpace", "inspectLaunch", "launchAgent", "releaseClaim", "launchRef", "batchRef", "batchPrefix", "LAUNCH", "STATE"]);
 
 const PLAN = {
   repoTop: "/repo", commonDir: "/repo/.git", branch: "batch-2-aabbccdd", path: "/wt/batch-2-aabbccdd",
@@ -23,6 +23,10 @@ const fakeGit = (state = {}, over = {}) => ({
   readRef: async (_cwd, ref) => (state.refs?.has(ref)
     ? { status: "ok", sha: state.refs.get(ref), error: "" }
     : { status: "absent", sha: "", error: "" }),
+  refsUnder: async (_cwd, prefix) => ({
+    status: "ok", error: "",
+    refs: [...(state.refs ?? new Map())].filter(([ref]) => ref.startsWith(prefix)).map(([ref, sha]) => ({ ref, sha })),
+  }),
   createRef: async (_cwd, ref, sha) => {
     state.refs = state.refs ?? new Map();
     if (state.refs.has(ref)) return { status: "taken", ref, error: "" };
@@ -37,12 +41,7 @@ const fakeGit = (state = {}, over = {}) => ({
 });
 
 // The batch of a repository whose base is written down: the commit it was made from.
-const withBase = (over = {}) => fakeGit({}, {
-  readRef: async (_cwd, ref) => (ref === flow.batchRef(PLAN.id)
-    ? { status: "ok", sha: "sha-main", error: "" }
-    : { status: "absent", sha: "", error: "" }),
-  ...over,
-});
+const withBase = (over = {}) => fakeGit({ refs: new Map([[flow.batchRef(PLAN.id, "main"), "sha-main"]]) }, over);
 
 test("a worktree list that failed stops the flow", async () => {
   let added = false;
@@ -148,18 +147,48 @@ test("the base of a batch is written down once, and the ref carries the version"
   const state = { refs: new Map() };
   const git = fakeGit(state);
   await flow.resolveWorktree(git, PLAN);
-  const ref = flow.batchRef(PLAN.id);
-  assert.equal(ref, "refs/herdr/batches/v1/" + PLAN.id);
+  const ref = flow.batchRef(PLAN.id, "main");
+  assert.equal(ref, "refs/herdr/batches/v1/" + PLAN.id + "/main");
   assert.equal(state.refs.get(ref), "sha-main", "the commit the batch was made from");
+});
+
+test("the name of the base is part of what the batch remembers", async () => {
+  const state = { refs: new Map() };
+  const git = fakeGit(state);
+  await flow.resolveWorktree(git, PLAN);
+  assert.ok(state.refs.has(flow.batchRef(PLAN.id, "main")), "the base is in the name of the ref");
+  assert.equal(flow.batchRef(PLAN.id, "origin/main"), flow.batchPrefix(PLAN.id) + "origin%2Fmain");
+});
+
+test("a batch that was made from another base is a conflict", async () => {
+  // The base was main, and the person picked develop: develop holds the commit
+  // of main, so the history still fits, but the base is not the one of the batch.
+  const git = fakeGit({ refs: new Map([[flow.batchRef(PLAN.id, "develop"), "sha-main"]]) }, {
+    branchExists: async () => ({ status: "ok", exists: true, error: "" }),
+    resolveRef: async () => ({ status: "ok", sha: "sha-main", error: "" }),
+    isAncestor: async () => ({ status: "ok", yes: true, error: "" }),
+  });
+  const made = await flow.resolveWorktree(git, PLAN);
+  assert.equal(made.status, "conflict");
+  assert.match(made.error, /made from develop, not from main/);
+});
+
+test("a base that only moved forward continues the batch", async () => {
+  const git = withBase({
+    branchExists: async () => ({ status: "ok", exists: true, error: "" }),
+    resolveRef: async () => ({ status: "ok", sha: "sha-newer", error: "" }),
+    isAncestor: async () => ({ status: "ok", yes: true, error: "" }),
+    addWorktree: async () => ({ status: "ok", error: "" }),
+  });
+  const made = await flow.resolveWorktree(git, PLAN);
+  assert.equal(made.status, "ok", made.error);
 });
 
 test("a batch whose base was written down before it was interrupted continues from it", async () => {
   let added = null;
   const git = fakeGit({}, {
     // The base is written down, and the base ref has moved since.
-    readRef: async (_cwd, ref) => (ref === flow.batchRef(PLAN.id)
-      ? { status: "ok", sha: "sha-old", error: "" }
-      : { status: "absent", sha: "", error: "" }),
+    refsUnder: async () => ({ status: "ok", error: "", refs: [{ ref: flow.batchRef(PLAN.id, "main"), sha: "sha-old" }] }),
     resolveRef: async () => ({ status: "ok", sha: "sha-main", error: "" }),
     isAncestor: async () => ({ status: "ok", yes: true, error: "" }),
     headSha: async () => ({ status: "ok", sha: "sha-old", error: "" }),
@@ -388,12 +417,57 @@ test("a claim that was changed is not given back", async () => {
   // somebody changed it, and it is not ours to remove.
   const state = { refs: new Map([[flow.launchRef(PLAN.id), "sha-somebody-else"]]) };
   const git = fakeGit(state, {
-    deleteRef: async (_cwd, ref, sha) => (state.refs.get(ref) === sha
-      ? { status: "ok", error: "" }
-      : { status: "taken", error: "the ref holds something else now" }),
+    deleteRef: async (_cwd, ref, sha) => {
+      if (state.refs.get(ref) !== sha) return { status: "taken", error: "the ref holds something else now" };
+      state.refs.delete(ref);
+      return { status: "ok", error: "" };
+    },
   });
   const herdr = { spaces: () => [], agents: () => [], run: () => { throw new Error("no such machine"); } };
   const made = await flow.launchAgent(herdr, PLAN, git);
   assert.equal(made.state, flow.LAUNCH.UNKNOWN, "a claim that is not ours stays, and the launch is not asked for");
   assert.equal(state.refs.get(flow.launchRef(PLAN.id)), "sha-somebody-else");
+});
+
+test("the claim stays while Herdr has the tab of the batch and no agent in it", async () => {
+  // Herdr took the request and made the tab, but the agent is not registered
+  // yet. The agent may still be starting: the claim is what keeps a second one
+  // from being started, and it must not go away on a snapshot of Herdr.
+  const state = { refs: new Map([[flow.launchRef(PLAN.id), "sha-claim"]]) };
+  const git = fakeGit(state);
+  const herdr = {
+    spaces: () => [{ id: "s1", folder: PLAN.path, machine: null, tabs: [{ id: "t1", name: PLAN.tab }] }],
+    agents: () => [],
+  };
+  const given = await flow.releaseClaim(herdr, git, PLAN);
+  assert.equal(given.status, "refused");
+  assert.match(given.error, /may still be starting/);
+  assert.equal(state.refs.get(flow.launchRef(PLAN.id)), "sha-claim", "the claim stays");
+});
+
+test("the claim stays while an agent is working in the batch's tab", async () => {
+  const state = { refs: new Map([[flow.launchRef(PLAN.id), "sha-claim"]]) };
+  const git = fakeGit(state);
+  const herdr = {
+    spaces: () => [{ id: "s1", folder: PLAN.path, machine: null, tabs: [{ id: "t1", name: PLAN.tab }] }],
+    agents: () => [{ space: "s1", tab: "t1", tab_name: PLAN.tab }],
+  };
+  const given = await flow.releaseClaim(herdr, git, PLAN);
+  assert.equal(given.status, "refused");
+  assert.equal(state.refs.get(flow.launchRef(PLAN.id)), "sha-claim", "the claim stays");
+});
+
+test("the claim is given back when Herdr shows nothing of the batch", async () => {
+  const state = { refs: new Map([[flow.launchRef(PLAN.id), "sha-claim"]]) };
+  const git = fakeGit(state, {
+    deleteRef: async (_cwd, ref, sha) => {
+      if (state.refs.get(ref) !== sha) return { status: "taken", error: "the ref holds something else now" };
+      state.refs.delete(ref);
+      return { status: "ok", error: "" };
+    },
+  });
+  const herdr = { spaces: () => [], agents: () => [] };
+  const given = await flow.releaseClaim(herdr, git, PLAN);
+  assert.equal(given.status, "ok", given.error);
+  assert.equal(state.refs.has(flow.launchRef(PLAN.id)), false, "the claim is gone");
 });

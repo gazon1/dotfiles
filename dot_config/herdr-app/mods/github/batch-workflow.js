@@ -17,6 +17,12 @@
 // Every state is kept in the repository itself, so an operation that was
 // interrupted can be repeated: the base is written down before the branch is
 // made, the claim on the launch is made before Herdr is asked.
+//
+// The claim on the launch lives in one clone of the repository: two clones of
+// the same repository do not see each other's refs, so what is promised here is
+// one agent for one checkout of one clone - not one agent in the world. Herdr
+// hands out no id for a request, and nothing here can be made to answer at the
+// same moment as Herdr, so exactly-once is not promised.
 
 export const STATE = {
   IDENTITY: "identity-established",
@@ -40,10 +46,25 @@ export const LAUNCH = {
   UNKNOWN: STATE.LAUNCH_UNKNOWN,
 };
 
-// What a batch keeps in the repository: the commit it was made from. The name of
-// the ref carries the version of the record and the digest of the batch's whole
-// identity, so a ref of another batch is not this batch's memory.
-export const batchRef = (id) => "refs/herdr/batches/v1/" + id;
+// What a batch keeps in the repository: the commit it was made from, and the name
+// of the ref it was made from. The name of the ref carries the version of the
+// record, the digest of the batch's whole identity, and the name of the base -
+// so a ref of another batch is not this batch's memory, and a batch that was
+// made from another base says so instead of going on with it.
+export const batchRef = (id, base) => batchPrefix(id) + encodeBase(base);
+
+// The refs of one batch: everything under this prefix is the memory of it.
+export const batchPrefix = (id) => "refs/herdr/batches/v1/" + id + "/";
+
+// The name of the base ref, as it can be part of a ref name: everything git
+// does not allow in a name is written as %XX, and nothing is lost.
+const encodeBase = (base) => String(base ?? "").trim().split("").map((ch) => {
+  if (/[A-Za-z0-9_-]/.test(ch)) return ch;
+  return "%" + ch.codePointAt(0).toString(16).toUpperCase().padStart(2, "0");
+}).join("");
+
+// The name of the base ref, as it was written.
+const decodeBase = (text) => String(text || "").replace(/%([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 
 // The claim on the launch: one ref per batch, made once. Two dialogs that ask
 // at the same time: only the one that made the ref asks Herdr.
@@ -67,9 +88,19 @@ const resolveOnce = async (git, plan) => {
   if (listed.status !== "ok") {
     return { status: "error", error: "Could not read the worktrees: " + listed.error };
   }
-  // The commit the batch was made from: the only proof of where it came from.
-  const meta = await git.readRef(plan.repoTop, batchRef(plan.id));
-  if (meta.status === "error") return { status: "error", error: meta.error };
+  // The commit the batch was made from, and the base it was made from: the only
+  // proof of where it came from. There is one ref for one base: two bases for
+  // one batch mean that two dialogs chose differently, and a person decides.
+  const written = await git.refsUnder(plan.repoTop, batchPrefix(plan.id));
+  if (written.status !== "ok") return { status: "error", error: written.error };
+  let meta = { status: "absent", sha: "", base: "", error: "" };
+  if (written.refs.length > 1) {
+    return { status: "conflict", error: "the batch has " + written.refs.length + " bases written down: " + written.refs.map((r) => decodeBase(r.ref.slice(batchPrefix(plan.id).length))).join(", ") + ". A person decides which one it is." };
+  }
+  if (written.refs.length === 1) {
+    const one = written.refs[0];
+    meta = { status: "ok", sha: one.sha, base: decodeBase(one.ref.slice(batchPrefix(plan.id).length)), error: "" };
+  }
   const branch = await git.branchExists(plan.repoTop, plan.branch);
   if (branch.status !== "ok") return { status: "error", error: branch.error };
 
@@ -129,10 +160,10 @@ const resolveOnce = async (git, plan) => {
     }
     if (now.status !== "ok") return { status: "error", error: now.error };
     // Git compares and swaps: two dialogs cannot both write the base down.
-    const reserved = await git.createRef(plan.repoTop, batchRef(plan.id), now.sha);
+    const reserved = await git.createRef(plan.repoTop, batchRef(plan.id, plan.base), now.sha);
     if (reserved.status === "error") return { status: "error", error: reserved.error };
     if (reserved.status === "taken") return { status: "retry" };
-    base = { status: "ok", sha: now.sha, error: "" };
+    base = { status: "ok", sha: now.sha, base: plan.base, error: "" };
   }
   // The base may have moved forward, but the commit of the batch is the one
   // that was written down.
@@ -159,6 +190,11 @@ const resolveOnce = async (git, plan) => {
 const knownBase = async (git, plan, meta, head) => {
   if (meta.status === "absent") {
     return { status: "conflict", error: plan.branch + " already exists, and nothing says what it was made from: it cannot continue this batch." };
+  }
+  // The base is part of what the batch remembers: another base is another
+  // batch, even when it holds the same commit.
+  if (meta.base !== plan.base) {
+    return { status: "conflict", error: "the batch was made from " + (meta.base || "another ref") + ", not from " + plan.base + "." };
   }
   const commit = await git.resolveRef(plan.repoTop, meta.sha);
   if (commit.status === "absent") {
@@ -314,4 +350,33 @@ const claimLaunch = async (git, plan) => {
 // The claim is given back when Herdr did not take the launch at all.
 const releaseLaunch = async (git, plan, sha) => {
   return git.deleteRef(plan.repoTop, launchRef(plan.id), sha);
+};
+
+// Give the claim of the launch back, when a person says so. The claim is the
+// only thing that keeps a second agent from being started, so it is given back
+// only when Herdr shows that nothing of this batch is working: an agent in the
+// batch's tab, or the tab of the batch without an agent in it - the agent may
+// still be starting, and nobody can say that it is not.
+//
+// Even when Herdr shows nothing, the answer is only what Herdr shows now: Git
+// cannot be made to answer at the same moment as Herdr, so a launch that is
+// being processed right now is not seen by this check. The claim is removed
+// only when it still holds what it held when it was looked at.
+export const releaseClaim = async (herdr, git, plan) => {
+  const seen = inspectLaunch(herdr, plan);
+  if (seen.state === STATE.AGENT_CONFIRMED) {
+    return { status: "refused", error: "An agent is working in this checkout now: the claim stays." };
+  }
+  if (seen.state === STATE.LAUNCH_UNKNOWN) {
+    return { status: "refused", error: "Herdr has the tab of the batch, but no agent is in it: the agent may still be starting. Close the tab in Herdr first - the claim stays." };
+  }
+  const ref = launchRef(plan.id);
+  const claim = await git.readRef(plan.repoTop, ref);
+  if (claim.status !== "ok") return { status: "error", error: "There is no claim to give back." };
+  const given = await git.deleteRef(plan.repoTop, ref, claim.sha);
+  if (given.status === "taken") {
+    return { status: "error", error: "The claim was changed while you were looking at it: it was not removed." };
+  }
+  if (given.status !== "ok") return { status: "error", error: given.error };
+  return { status: "ok", error: "" };
 };

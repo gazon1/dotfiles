@@ -18,7 +18,7 @@ export const parseRefs = (text, options = {}) => {
 };
 
 const parseToken = (token, options = {}) => {
-  const host = options.host ? String(options.host).toLowerCase() : "";
+  const host = hostKey(options.host);
   const owner = options.owner || "";
   const repo = options.repo || "";
   if (/^\d+$/.test(token)) {
@@ -34,7 +34,10 @@ const parseToken = (token, options = {}) => {
   let url;
   try { url = new URL(token); } catch { return { reason: "not an issue URL of this repository" }; }
   if (url.protocol !== "https:") return { reason: "only https URLs are accepted" };
-  if (url.hostname.toLowerCase() !== host) return { reason: "it is not a URL of " + host };
+  // The port is part of the address of a GitHub Enterprise server: the host of
+  // the repository and the host of the URL are the same when they are written
+  // the same way, port and all.
+  if (hostKey(url.host) !== host) return { reason: "it is not a URL of " + host };
   // The path is read as it is written: /owner/repo/issues/number, and nothing
   // after it.
   const parts = url.pathname.split("/");
@@ -52,6 +55,19 @@ const parseToken = (token, options = {}) => {
   return { number, repo: owner && repo ? owner + "/" + repo : who + "/" + which };
 };
 
+// The host of an address, as it is compared: the name of the server and the
+// port it listens on. The default port of https is the same port as no port
+// at all, so the two are one host; any other port is part of the address.
+export const hostKey = (host) => {
+  const h = String(host ?? "").trim().toLowerCase();
+  if (!h) return "";
+  const at = h.lastIndexOf(":");
+  if (at < 0) return h;
+  const port = h.slice(at + 1);
+  if (port === "443" || port === "80") return h.slice(0, at);
+  return h;
+};
+
 // The batch's issues: sorted, without duplicates. The order they were typed in
 // is not part of the task, so it cannot change the task's identity.
 export const canonicalIssues = (numbers) => [...new Set(numbers)].sort((a, b) => a - b);
@@ -61,7 +77,7 @@ export const canonicalIssues = (numbers) => [...new Set(numbers)].sort((a, b) =>
 // same repository written in another case is the same batch. The values as they
 // were read stay with the batch, for the links and the text.
 export const repoCanonical = (repository) => ({
-  host: String(repository?.host ?? "").trim().toLowerCase(),
+  host: hostKey(repository?.host),
   owner: String(repository?.owner ?? "").trim().toLowerCase(),
   repo: String(repository?.repo ?? "").trim().toLowerCase(),
 });

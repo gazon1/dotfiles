@@ -80,6 +80,21 @@ export const readRef = async (exec, cwd, on, ref) => {
   return { status: "error", sha: "", error: r.stderr || "git could not read " + ref };
 };
 
+// The refs under a prefix: "ok" with the list, "error" when git could not
+// tell. The list is empty when there is none - git says so, not us.
+export const refsUnder = async (exec, cwd, on, prefix) => {
+  const r = await run(exec, ["for-each-ref", "--format=%(refname) %(objectname)", prefix], { cwd, on });
+  if (r.code !== 0) return { status: "error", refs: [], error: r.stderr || "git could not read " + prefix };
+  const refs = [];
+  for (const line of r.stdout.split("\n")) {
+    if (!line) continue;
+    const at = line.indexOf(" ");
+    if (at < 0) continue;
+    refs.push({ ref: line.slice(0, at), sha: line.slice(at + 1).trim() });
+  }
+  return { status: "ok", refs, error: "" };
+};
+
 // A ref that is made once. Git compares and swaps: the empty old value means
 // "it must not exist", so two operations cannot both make it, and no length of a
 // hash is assumed. A ref that is already there is not an error, it is a fact.
@@ -164,6 +179,7 @@ export const createGit = (exec, on) => ({
   branchExists: (cwd, branch) => branchExists(exec, cwd, on, branch),
   resolveRef: (cwd, ref) => resolveRef(exec, cwd, on, ref),
   readRef: (cwd, ref) => readRef(exec, cwd, on, ref),
+  refsUnder: (cwd, prefix) => refsUnder(exec, cwd, on, prefix),
   createRef: (cwd, ref, sha) => createRef(exec, cwd, on, ref, sha),
   deleteRef: (cwd, ref, sha) => deleteRef(exec, cwd, on, ref, sha),
   hashText: (cwd, text) => hashText(exec, cwd, on, text),
