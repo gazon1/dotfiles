@@ -8,7 +8,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { run, props, closeOverlay, theme, panes, exec, home, appHome, readTextFile, notify, checking, window, openOverlay, knownAgents } from "herdr";
-import { msg, head, tilde, ago, slug, branchName, issueNumber, parseRepo, badBranch } from "./util.js";
+import { msg, head, tilde, ago, slug, branchName, issueNumber, parseRepo, branchProblem } from "./util.js";
 import { parseRefs, batchBranch, batchName, batchPrompt } from "./batch.js";
 
 const PR_FIELDS = "number,title,state,isDraft,url,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefName,closingIssuesReferences";
@@ -393,8 +393,8 @@ export default class Github extends View {
   async fromBase() {
     if (!this.repo) throw new Error("This folder is not a git repository: open one first.");
     const branch = this.value(this.first);
-    if (!branch) throw new Error("Type a branch name.");
-    if (badBranch(branch)) throw new Error("That is not a valid git branch name.");
+    const problem = await branchProblem(exec, branch, this.repo.top, this.on);
+    if (problem) throw new Error(problem);
     const base = this.value(this.second) || "HEAD";
     const exists = await git(this.repo.top, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch], this.on);
     if (!exists.ok) {
@@ -417,7 +417,8 @@ export default class Github extends View {
     if (!number) throw new Error("Type an issue number or its GitHub URL.");
     const branch = this.branch();
     if (!branch) throw new Error("Press Enter on the issue first: it suggests the branch name.");
-    if (badBranch(branch)) throw new Error("That is not a valid git branch name.");
+    const problem = await branchProblem(exec, branch, this.repo.top, this.on);
+    if (problem) throw new Error(problem);
     const path = this.path(branch);
     const base = this.value(this.second);
     const exists = await git(this.repo.top, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch], this.on);
@@ -541,7 +542,8 @@ export default class Github extends View {
     if (!this.owner || !this.repoUrl) throw new Error("Could not read the repository's address from GitHub.");
     const numbers = this.batch.map((i) => i.number);
     const branch = batchBranch(numbers);
-    if (badBranch(branch)) throw new Error("That is not a valid git branch name.");
+    const problem = await branchProblem(exec, branch, this.repo.top, this.on);
+    if (problem) throw new Error(problem);
     const path = this.path(branch);
     const base = this.value(this.second) || "HEAD";
     const listed = await git(this.repo.top, ["worktree", "list", "--porcelain"], this.on);

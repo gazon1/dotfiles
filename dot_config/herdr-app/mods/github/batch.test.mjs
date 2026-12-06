@@ -8,7 +8,7 @@ import { events, functionsFrom, view } from "../../../../docs/tests/mod-view.mjs
 import { parseRefs, batchBranch, batchName, batchPrompt } from "./batch.js";
 
 const source = name => new URL("./" + name, import.meta.url);
-const util = functionsFrom(source("util.js"), {}, ["msg", "head", "tilde", "ago", "slug", "branchName", "issueNumber", "parseRepo", "badBranch"]);
+const util = functionsFrom(source("util.js"), {}, ["msg", "head", "tilde", "ago", "slug", "branchName", "issueNumber", "parseRepo", "branchProblem"]);
 const batch = functionsFrom(source("batch.js"), {}, ["parseRefs", "batchBranch", "batchName", "batchPrompt"]);
 
 // The issues of one batch, as the dialog holds them.
@@ -136,9 +136,10 @@ test("a checkout can be made without an agent", async t => {
 test("a failed checkout keeps the batch and starts no agent", async t => {
   const fx = fixture(t);
   const p = panel(fx);
+  const git = fx.real;
   fx.real = (command, args, opts = {}) => {
     if (command === "git" && args[1] === "add") return { code: 1, stdout: "", stderr: "fatal: could not create work tree" };
-    return fx.real(command, args, opts);
+    return git(command, args, opts);
   };
   p.batch = [...ISSUES];
   await assert.rejects(() => p.createBatch(true), /could not create work tree/);
