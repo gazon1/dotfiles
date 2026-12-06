@@ -636,11 +636,15 @@ export default class GitPanel extends View {
         if (prs?.status === "ok" && !prs.complete && branch && typeof hub.prsOfBranch === "function"
             && !(prs.data ?? []).some((p) => p.branch === branch)) {
           const one = await hub.prsOfBranch(root, on, branch);
-          if (one.status === "ok" && one.data.length) prs = { status: "ok", complete: false, data: [...(prs.data ?? []), ...one.data] };
+          // The branch may have changed while the answer was on its way: the pull
+          // request of another branch is not this one's pull request.
+          if (one.status === "ok" && one.data.length && (this.current()?.name ?? null) === branch) {
+            prs = { status: "ok", complete: false, data: [...(prs.data ?? []), ...one.data] };
+          }
         }
         // The answer belongs to the repository and the machine it was asked
         // about: two machines may have the same path.
-        if (this.root === root && this.on === on && (this.current()?.name ?? null) === branch) {
+        if (this.root === root && this.on === on) {
           // A part that could not be read keeps the last good answer of that part: an empty
           // list is not the same as a failed request, and the old answer is better than
           // neither. The part says which it is.
