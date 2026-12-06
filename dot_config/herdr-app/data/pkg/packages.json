@@ -1288,7 +1288,7 @@
       "keys": [
         {
           "action": "file-explorer.undo",
-          "key": "cmd-z",
+          "key": "ctrl-alt-z",
           "section": "global",
           "taken_by": null
         }
@@ -1314,7 +1314,7 @@
       "keys": [
         {
           "action": "mod.open:go-to-file",
-          "key": "cmd-o",
+          "key": "ctrl-alt-o",
           "section": "global",
           "taken_by": null
         },
@@ -1364,7 +1364,7 @@
       "keys": [
         {
           "action": "project-search.toggle",
-          "key": "cmd-shift-f",
+          "key": "ctrl-alt-f",
           "section": "global",
           "taken_by": null
         },
@@ -1382,13 +1382,13 @@
         },
         {
           "action": "file-editor.search-project",
-          "key": "cmd-shift-f",
+          "key": "ctrl-alt-f",
           "section": "mod:file-editor",
           "taken_by": null
         },
         {
           "action": "file-editor.search-project",
-          "key": "cmd-shift-f",
+          "key": "ctrl-alt-f",
           "section": "mod:file-editor > Input",
           "taken_by": null
         },
@@ -1406,7 +1406,7 @@
         },
         {
           "action": "project-search.toggle",
-          "key": "cmd-shift-f",
+          "key": "ctrl-alt-f",
           "section": "mod:project-search > Input",
           "taken_by": null
         },
