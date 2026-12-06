@@ -60,7 +60,12 @@
     "f2": "tab.rename",
     "shift-f2": "space.rename",
     "ctrl-shift-g": "mod.open:github",
-    "alt-shift-p": "mod.open:pkg"
+    "alt-shift-p": "mod.open:pkg",
+    "f4": "project-search.next",
+    "shift-f4": "project-search.prev",
+    "ctrl-alt-o": "mod.open:go-to-file",
+    "ctrl-alt-f": "project-search.toggle",
+    "ctrl-alt-z": "file-explorer.undo"
   },
   "terminal": {
     "ctrl-backspace": "send:\u0017",
@@ -100,7 +105,8 @@
     "alt-f3": "file-editor.next-change",
     "alt-shift-f3": "file-editor.prev-change",
     "cmd-\\": "file-editor.split-right",
-    "cmd-alt-\\": "file-editor.other-side"
+    "cmd-alt-\\": "file-editor.other-side",
+    "ctrl-alt-f": "file-editor.search-project"
   },
   "mod:file-editor > Input": {
     "cmd-f": "file-editor.find",
@@ -109,6 +115,21 @@
     "cmd-shift-v": "file-editor.preview",
     "cmd-\\": "file-editor.split-right",
     "cmd-alt-\\": "file-editor.other-side",
-    "ctrl-shift-v": "file-editor.preview"
+    "ctrl-shift-v": "file-editor.preview",
+    "ctrl-alt-f": "file-editor.search-project"
+  },
+  "mod:project-search": {
+    "alt-up": "project-search.older",
+    "alt-down": "project-search.newer"
+  },
+  "mod:project-search > Input": {
+    "down": "project-search.list",
+    "tab": "project-search.tab",
+    "shift-tab": "project-search.back-tab",
+    "ctrl-alt-f": "project-search.toggle"
+  },
+  "mod:go-to-file > Input": {
+    "up": "go-to-file.up",
+    "down": "go-to-file.down"
   }
 }
