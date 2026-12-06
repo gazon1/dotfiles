@@ -82,7 +82,7 @@ test("the review of one pull request goes on in one tab", async () => {
     if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] Review - https://chatgpt.com/c/${conversation}\n`, stderr: "" };
     // The composer is read with eval: chrome-use prints the answer as JSON, and an
     // empty composer is an empty string.
-    if (args.includes("eval")) return { code: 0, stdout: '""', stderr: "" };
+    if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
     // The address of the tab that is active.
     if (args.includes("get")) return { code: 0, stdout: `https://chatgpt.com/c/${conversation}`, stderr: "" };
     return { code: 0, stdout: "", stderr: "" };
@@ -151,6 +151,26 @@ test("a composer that cannot be read is not a send that worked", async () => {
   assert.equal(calls.filter((c) => c.includes("press Enter")).length, 1, "the prompt is not sent a second time");
 });
 
+test("a composer that still holds the prompt is not a send that worked", async () => {
+  const calls = [];
+  const exec = async (command, args) => {
+    calls.push([command, ...args].join(" "));
+    if (args.includes("list")) return { code: 0, stdout: "", stderr: "" };
+    // The prompt is still in the box: ChatGPT did not send it.
+    if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":"the prompt"}', stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const mod = panel({ exec });
+  mod.heads = [{ name: "feature/x", sha: "abc" }];
+  mod.status = { branch: "feature/x" };
+  mod.hub = { repo: { name: "o/r", url: "https://github.com/o/r" }, prs: { data: [{ branch: "feature/x", number: 7, oid: "abc" }] } };
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
+  assert.match(mod.note?.error ?? "", /stayed in the composer/, "the person is told that the prompt is still there");
+  assert.equal(calls.filter((c) => c.includes("press Enter")).length, 1, "the prompt is not sent a second time");
+});
+
 test("a pull request outside of the cut-off list is asked for by name", async () => {
   const asked = [];
   const mod = panel({
@@ -184,7 +204,7 @@ test("a tab that shows another chat is not the chat of the pull request", async 
   const exec = async (command, args) => {
     calls.push([command, ...args].join(" "));
     if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] Review - https://chatgpt.com/c/${conversation}\n`, stderr: "" };
-    if (args.includes("eval")) return { code: 0, stdout: '""', stderr: "" };
+    if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
     // The tab that was picked shows another chat.
     if (args.includes("get")) return { code: 0, stdout: `https://chatgpt.com/c/${other}`, stderr: "" };
     return { code: 0, stdout: "", stderr: "" };

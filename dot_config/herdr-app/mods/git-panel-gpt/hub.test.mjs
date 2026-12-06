@@ -135,7 +135,7 @@ test("each worktree reviews in a browser session of its own", async () => {
     exec: async (cmd, args) => {
       calls.push([cmd, args]);
       // The composer of the page is read with eval: chrome-use prints the answer as JSON.
-      if (args.includes("eval")) return { code: 0, stdout: '""', stderr: "" };
+      if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
       return { code: 0, stdout: "", stderr: "" };
     },
     localStorage: { getItem: () => null, setItem: () => {} },

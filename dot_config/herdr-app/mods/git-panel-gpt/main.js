@@ -1283,13 +1283,16 @@ export default class GitPanel extends View {
   // that could not be read is not an empty composer: the three answers are
   // told apart, because a failed check is not a proof that the box is empty.
   async composerText(session) {
-    const marker = "!!no-composer!!";
-    const r = await exec("chrome-use", [...session, "eval", "(()=>{const e=document.querySelector('" + COMPOSER + "');return e?e.innerText:'" + marker + "'})()"], { timeout: 30000 });
+    // The answer is JSON in one line: chrome-use prints the result of the
+    // expression as it is, so the text is written as JSON and read back as
+    // JSON - a text with a line break in it stays one line.
+    const r = await exec("chrome-use", [...session, "eval", "(()=>{const e=document.querySelector('" + COMPOSER + "');return JSON.stringify({ok:!!e,text:e?e.innerText:''})})()"], { timeout: 30000 });
     if (r.code !== 0) return { status: "error", text: "" };
     const line = String(r.stdout || "").trim().split("\n").at(-1) || "";
-    let text = "";
-    try { text = String(JSON.parse(line) || "").trim(); } catch { return { status: "error", text: "" }; }
-    if (text === marker) return { status: "error", text: "" };
+    let answer = null;
+    try { answer = JSON.parse(line); } catch { return { status: "error", text: "" }; }
+    if (!answer || answer.ok !== true) return { status: "error", text: "" };
+    const text = String(answer.text ?? "").trim();
     return { status: text ? "text" : "empty", text };
   }
 
