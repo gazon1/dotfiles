@@ -235,7 +235,7 @@ test("an agent of another tab is not the agent of this batch", () => {
     agents: () => [{ space: "s1", tab: "t9", tab_name: "other" }],
   };
   const seen = flow.inspectLaunch(herdr, PLAN);
-  assert.equal(seen.state, flow.LAUNCH.REQUESTED);
+  assert.equal(seen.state, "", "a space without the batch's tab says nothing about the launch");
   assert.equal(seen.agent, null, "another tab's agent is not this batch's agent");
 });
 
@@ -274,25 +274,38 @@ test("a second dialog does not launch again while Herdr has not shown the space"
   assert.equal(state.runs.length, 1, "one launch for one batch");
 });
 
-test("a space without its tab is a launch that did not finish", () => {
+test("a space without the batch's tab says nothing about the launch", () => {
   const herdr = {
     spaces: () => [{ id: "s1", folder: PLAN.path, machine: null, tabs: [] }],
     agents: () => [],
   };
   const seen = flow.inspectLaunch(herdr, PLAN);
-  assert.equal(seen.state, flow.LAUNCH.REQUESTED);
+  assert.equal(seen.state, "");
 });
 
-test("a space of the checkout without its tab stops a second launch", async () => {
-  // Herdr may have made the space and not its tab yet. That is a launch that is
-  // on its way: it is not the absence of one, and nothing is started again.
+test("a space of the checkout without the batch's tab does not stop a launch", async () => {
+  // Somebody opened a space of their own in the checkout. It is not the
+  // batch's space, and it must not keep the batch's agent from being started.
   const state = {
     spaces: [{ id: "s1", folder: PLAN.path, machine: null, tabs: [] }],
     agents: [],
   };
   const made = await flow.launchAgent(fakeHerdr(state), PLAN, fakeGit(state));
   assert.equal(made.state, flow.LAUNCH.REQUESTED);
-  assert.equal(state.runs, undefined, "no second launch");
+  assert.equal(state.runs.length, 1, "the batch's own space is asked for");
+});
+
+test("two spaces of the same folder: the one with the batch's tab is the batch's", () => {
+  const herdr = {
+    spaces: () => [
+      { id: "s1", folder: PLAN.path, machine: null, tabs: [{ id: "t9", name: "other" }] },
+      { id: "s2", folder: PLAN.path, machine: null, tabs: [{ id: "t1", name: PLAN.tab }] },
+    ],
+    agents: () => [{ space: "s2", tab: "t1", tab_name: PLAN.tab }],
+  };
+  const seen = flow.inspectLaunch(herdr, PLAN);
+  assert.equal(seen.state, flow.LAUNCH.CONFIRMED);
+  assert.equal(seen.space.id, "s2");
 });
 
 test("a launch that nobody confirmed is unknown, and is not asked again", async () => {
@@ -325,6 +338,37 @@ test("a launch that is answered later keeps the claim: nothing proves that it fa
     run: () => Promise.reject(new Error("too late")),
   };
   const made = await flow.launchAgent(herdr, PLAN, git);
-  assert.equal(made.state, flow.LAUNCH.REQUESTED);
+  assert.equal(made.state, flow.LAUNCH.UNKNOWN, "a refusal after the fact is not a request any more");
   assert.equal(state.refs.size, 1, "the claim stays: a refusal after the fact is not a proof");
+});
+
+test("two dialogs that ask at the same time start one agent", async () => {
+  // Herdr shows nothing yet: both dialogs read an empty list and both try to
+  // make the claim. Git makes it once, and only the one that made it asks.
+  const state = { spaces: [], agents: [], runs: [] };
+  const git = fakeGit(state);
+  const herdr = {
+    spaces: () => state.spaces,
+    agents: () => state.agents,
+    run: (name, args) => { state.runs.push({ name, args }); },
+  };
+  const [one, two] = await Promise.all([flow.launchAgent(herdr, PLAN, git), flow.launchAgent(herdr, PLAN, git)]);
+  assert.equal(state.runs.length, 1, "one launch for one batch");
+  assert.ok([one.state, two.state].includes(flow.LAUNCH.REQUESTED), "the one that made the claim asked");
+  assert.ok([one.state, two.state].includes(flow.LAUNCH.UNKNOWN), "the other one found the claim");
+});
+
+test("a claim that was changed is not given back", async () => {
+  // The claim is there, but it holds something else than what was put there:
+  // somebody changed it, and it is not ours to remove.
+  const state = { refs: new Map([[flow.launchRef(PLAN.id), "sha-somebody-else"]]) };
+  const git = fakeGit(state, {
+    deleteRef: async (_cwd, ref, sha) => (state.refs.get(ref) === sha
+      ? { status: "ok", error: "" }
+      : { status: "taken", error: "the ref holds something else now" }),
+  });
+  const herdr = { spaces: () => [], agents: () => [], run: () => { throw new Error("no such machine"); } };
+  const made = await flow.launchAgent(herdr, PLAN, git);
+  assert.equal(made.state, flow.LAUNCH.UNKNOWN, "a claim that is not ours stays, and the launch is not asked for");
+  assert.equal(state.refs.get(flow.launchRef(PLAN.id)), "sha-somebody-else");
 });

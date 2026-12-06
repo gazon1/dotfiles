@@ -171,3 +171,71 @@ test("the identity of a batch is hashed by git, the same way every time", async 
   assert.equal(one.hash, two.hash);
   assert.match(one.hash, /^[0-9a-f]{40,64}$/);
 });
+
+// The steps of the flow, one by one, with a fault after each of them: the flow
+// must end in a checkout that is right, or in a conflict a person can see.
+// It may never remove a branch, a checkout or anything a person made.
+
+// An exec that refuses the commands that are named.
+const refusing = (exec, match) => (command, args, opts) => {
+  if (match(args || [])) return { code: 1, stdout: "", stderr: "refused for the test" };
+  return exec(command, args, opts);
+};
+
+test("the worktrees cannot be read: an error, not an empty list", async t => {
+  const fx = fixture(t);
+  const api = gitApi.createGit(refusing(fx.exec, (args) => args[0] === "worktree" && args[1] === "list"), "");
+  const made = await flow.resolveWorktree(api, fx.plan);
+  assert.equal(made.status, "error");
+  assert.match(made.error, /worktree/i);
+});
+
+test("the base cannot be read: an error, not an absent base", async t => {
+  const fx = fixture(t);
+  const api = gitApi.createGit(refusing(fx.exec, (args) => args[0] === "rev-parse" && args[3] === flow.batchRef(fx.plan.id)), "");
+  const made = await flow.resolveWorktree(api, fx.plan);
+  assert.equal(made.status, "error");
+});
+
+test("the checkout is made and the check after it fails: nothing is removed", async t => {
+  const fx = fixture(t);
+  let added = false;
+  const exec = (command, args, opts) => {
+    if (args[0] === "worktree" && args[1] === "add") {
+      const r = fx.exec(command, args, opts);
+      added = true;
+      return r;
+    }
+    // The check of the checkout that was just made fails.
+    if (added && args[0] === "-C") return { code: 1, stdout: "", stderr: "the check failed" };
+    return fx.exec(command, args, opts);
+  };
+  const made = await flow.resolveWorktree(gitApi.createGit(exec, ""), fx.plan);
+  assert.equal(made.status, "error");
+  // The checkout is still there: a failed check removes nothing.
+  assert.ok(fx.git("worktree", "list", "--porcelain").includes(fx.plan.path), "the checkout was left alone");
+  assert.ok(fx.git("branch", "--list", fx.plan.branch).includes(fx.plan.branch), "the branch was left alone");
+});
+
+test("the checkout fails and the branch is there: the branch is kept, and no second checkout is made", async t => {
+  const fx = fixture(t);
+  const sha = fx.git("rev-parse", "main");
+  // The base is written down and the branch is made, and then the checkout fails.
+  fx.git("update-ref", flow.batchRef(fx.plan.id), sha, "");
+  fx.git("branch", fx.plan.branch, sha);
+  const api = gitApi.createGit(refusing(fx.exec, (args) => args[0] === "worktree" && args[1] === "add"), "");
+  const made = await flow.resolveWorktree(api, fx.plan);
+  assert.notEqual(made.status, "ok");
+  assert.ok(fx.git("branch", "--list", fx.plan.branch).includes(fx.plan.branch), "the branch was not removed");
+  assert.equal(fx.git("worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length, 1, "no checkout was made");
+});
+
+test("two dialogs that make the same batch at the same time make one checkout", async t => {
+  const fx = fixture(t);
+  const [one, two] = await Promise.all([flow.resolveWorktree(fx.api, fx.plan), flow.resolveWorktree(fx.api, fx.plan)]);
+  assert.equal(one.status, "ok", one.error);
+  assert.equal(two.status, "ok", two.error);
+  const checkouts = fx.git("worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree "));
+  assert.equal(checkouts.length, 2, "the repository and one checkout of the batch");
+  assert.equal(fx.git("-C", fx.plan.path, "branch", "--show-current"), fx.plan.branch);
+});

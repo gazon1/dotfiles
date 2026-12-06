@@ -124,6 +124,8 @@ export default class Github extends View {
     this.agent = null;
     // The launch state comes from Herdr, not from a flag: it survives a closed dialog.
     this.launch = { state: "", key: "" };
+    // The claim of an unconfirmed launch: giving it back is asked for twice.
+    this.release = "";
     this.note = "";
     if (this.part === "panel") this.startPanel(cx);
     else this.startDialog(cx);
@@ -676,7 +678,39 @@ export default class Github extends View {
       this.note = batchName(numbers) + ": the agent was asked for, Herdr has not confirmed it yet. The claim is kept in the repository, so it is not asked for twice.";
       return;
     }
-    this.note = "The agent was asked for and nothing confirmed it. Look at Herdr first: if no agent is working there, the claim can be given back - but only when no launch is being processed, or a second agent may start: git update-ref -d " + launchRef(plan.id) + ".";
+    // Nothing confirmed the launch. The claim stays: it is what keeps a second
+    // agent from being started. It is only given back when a person says that
+    // Herdr is not working on the launch and no agent was made - and then only
+    // the claim that is still there, compared and swapped like any other ref.
+    this.release = "ask";
+    this.note = "The agent was asked for and nothing confirmed it. Look at Herdr first: if no agent is working there and no launch is being processed, the claim can be given back - otherwise a second agent may start.";
+  }
+
+  // Give the claim of the launch back: the person says that Herdr is not
+  // working on it and no agent was made. The ref is removed only when it still
+  // holds what it held when the person said so.
+  async releaseClaim() {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = "";
+    this.cx.notify();
+    try {
+      const plan = this.plan;
+      const git = createGit(exec, this.on);
+      const ref = launchRef(plan.id);
+      const claim = await git.readRef(plan.repoTop, ref);
+      if (claim.status !== "ok") throw new Error("There is no claim to give back.");
+      const given = await git.deleteRef(plan.repoTop, ref, claim.sha);
+      if (given.status === "taken") throw new Error("The claim was changed while you were looking at it: it was not removed.");
+      if (given.status !== "ok") throw new Error(given.error);
+      this.launch.state = LAUNCH.READY;
+      this.release = "";
+      this.note = "The claim is gone: the agent can be started again.";
+    } catch (e) {
+      this.error = msg(e);
+    }
+    this.busy = false;
+    this.cx.notify();
   }
 
   async submitBatch(withAgent) {
@@ -749,6 +783,16 @@ export default class Github extends View {
       .child(this.field(t, this.second, "Base ref", "local branch, remote branch or tag"))
       .child(div().text_size(11).text_color(t.dim).child(branch ? "branch " + branch + (path ? " · worktree " + path : "") : "the branch is named after the issues"))
       .when(Boolean(state), (el) => el.child(div().text_size(11).text_color(t.dim).child(LAUNCH_TEXT[state] || state)))
+      // An unconfirmed launch: the claim is given back only when the person
+      // says that Herdr is not working on it and no agent was made.
+      .when(state === LAUNCH.UNKNOWN, (el) => el.child(this.release === "ask"
+        ? v_flex().gap(4).rounded(6).border(1).border_color(t.dim).p(8)
+          .child(div().text_size(11.5).text_color(t.foreground).child("Give the claim back?"))
+          .child(div().text_size(11).text_color(t.dim).child("Only when no agent is working in this checkout and Herdr is not processing this launch. Otherwise a second agent may start."))
+          .child(h_flex().gap(8)
+            .child(button("gh-batch-release-yes", "Give it back", () => this.releaseClaim(), this.busy))
+            .child(button("gh-batch-release-no", "Keep it", () => { this.release = ""; this.cx.notify(); }, false)))
+        : button("gh-batch-release", "Give the claim back", () => { this.release = "ask"; this.cx.notify(); }, false)))
       .child(v_flex().gap(2)
         .child(div().text_size(11).text_color(t.dim).child("AGENT"))
         .when(!this.agents.length, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("No installed agent was found.")))

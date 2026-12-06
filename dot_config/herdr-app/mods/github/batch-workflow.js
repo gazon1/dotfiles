@@ -208,15 +208,20 @@ const validate = async (git, plan, head = null) => {
   return { status: "ok" };
 };
 
-// The space of this batch, if Herdr has one: it is the one whose folder is the
-// batch's checkout, on the batch's machine.
+// The space of this batch, if Herdr has one: a space in the batch's checkout,
+// on the batch's machine, that has the batch's tab. A space without that tab is
+// somebody else's space: it says nothing about the launch of this batch, and it
+// must not stop one.
 export const findSpace = (herdr, plan) => {
   const spaces = herdr.spaces() || [];
-  return spaces.find((s) => (s.folder || "") === plan.path && (s.machine || "") === (plan.machine || "")) || null;
+  const ours = spaces.filter((s) => (s.folder || "") === plan.path && (s.machine || "") === (plan.machine || ""));
+  return ours.find((s) => (s.tabs || []).some((t) => t.name === plan.tab)) || null;
 };
 
-// What Herdr shows about this batch right now: an agent working in its checkout,
-// a launch on its way (the space is there, the agent is not), or nothing at all.
+// What Herdr shows about this batch right now: an agent working in the batch's
+// tab, a launch on its way (the tab is there, the agent is not), or nothing at
+// all. A space of the folder without the batch's tab is nothing: the batch may
+// never have been started there.
 export const inspectLaunch = (herdr, plan) => {
   const space = findSpace(herdr, plan);
   if (!space) return { state: "", agent: null, space: null };
@@ -227,7 +232,8 @@ export const inspectLaunch = (herdr, plan) => {
   // agent of this batch, and must not be taken for one.
   const agent = agents.find((a) => a.space === space.id && ((tab && a.tab === tab.id) || a.tab_name === plan.tab)) || null;
   if (agent) return { state: STATE.AGENT_CONFIRMED, agent, space };
-  // A space without its tab is a launch that did not finish, not the absence of one.
+  // The batch's tab is there, but its agent is not: Herdr has the space and the
+  // agent is still on its way. That is a request, not a confirmation.
   return { state: STATE.LAUNCH_REQUESTED, agent: null, space };
 };
 
@@ -236,12 +242,17 @@ export const inspectLaunch = (herdr, plan) => {
 // was started. A launch that was asked for is a request, never a confirmation.
 // The claim on the launch is kept in the repository, so a second dialog - or a
 // second copy of the app - asks Herdr only when the first one did not.
+//
+// The claim is the id of the operation: it is made once, before Herdr is asked,
+// and it is what says that the launch was asked for. Herdr hands out no id for
+// the request, so a dialog that finds nothing but the claim cannot say more
+// than "unknown" - and it must not ask again.
 export const launchAgent = async (herdr, plan, git) => {
   const seen = inspectLaunch(herdr, plan);
   if (seen.state === STATE.AGENT_CONFIRMED) return { state: STATE.AGENT_CONFIRMED, agent: seen.agent, error: "" };
-  // A space of this checkout is a launch that is on its way: Herdr may not have
-  // given it its tab yet. Nothing is asked of it a second time.
-  if (seen.space) return { state: STATE.LAUNCH_REQUESTED, agent: null, error: "" };
+  // The batch's tab is there and its agent is not: Herdr has the space and the
+  // agent is on its way. Nothing is asked of it a second time.
+  if (seen.state === STATE.LAUNCH_REQUESTED) return { state: STATE.LAUNCH_REQUESTED, agent: null, error: "" };
   // The claim is the memory of the launch: it is made before Herdr is asked, so
   // two dialogs that ask at the same time ask once. A space alone is not a
   // launch of this batch: it may be any space in the checkout's folder.
@@ -252,11 +263,9 @@ export const launchAgent = async (herdr, plan, git) => {
     // nothing shows it, nobody can say what became of it.
     return { state: STATE.LAUNCH_UNKNOWN, agent: null, error: "" };
   }
+  let answer = null;
   try {
-    const answer = herdr.run("space.new", { folder: plan.path, machine: plan.machine || "", tab: plan.tab, argv: plan.argv, task: plan.task });
-    // Should Herdr ever answer with a promise, a refusal after the fact is not a
-    // proof that nothing was started: the claim stays, and the state is unknown.
-    if (answer && typeof answer.then === "function") answer.then(() => {}, () => {});
+    answer = herdr.run("space.new", { folder: plan.path, machine: plan.machine || "", tab: plan.tab, argv: plan.argv, task: plan.task });
   } catch (e) {
     // The command was not taken: nothing was started, and the claim is given back.
     const given = await releaseLaunch(git, plan, claim.sha);
@@ -264,6 +273,17 @@ export const launchAgent = async (herdr, plan, git) => {
     // nothing says what became of this one.
     if (given.status !== "ok") return { state: STATE.LAUNCH_UNKNOWN, agent: null, error: given.error };
     return { state: STATE.LAUNCH_FAILED, agent: null, error: String(e && e.message ? e.message : e) };
+  }
+  // Herdr's run() answers with null: the command was sent, and Herdr shows the
+  // space when it makes it. A promise, if one ever comes, is waited for: a
+  // refusal after the fact is not a proof that nothing was started, so the claim
+  // stays and the state is unknown.
+  if (answer && typeof answer.then === "function") {
+    try {
+      await answer;
+    } catch (e) {
+      return { state: STATE.LAUNCH_UNKNOWN, agent: null, error: "Herdr refused the launch after it was sent: nobody can say whether an agent was started." };
+    }
   }
   return { state: STATE.LAUNCH_REQUESTED, agent: null, error: "" };
 };
