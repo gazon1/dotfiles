@@ -29,13 +29,25 @@ async function json(args, cwd, on) {
   return JSON.parse(r.stdout || "null");
 }
 
-// The repository as GitHub names it: { name: "owner/repo", url }, or null when it is not there
-// (or `gh` is not, or is not logged in).
+// The repository as GitHub names it: { name: "owner/repo", url, defaultBranch }, or null when
+// it is not there (or `gh` is not, or is not logged in).
 export async function repo(cwd, on) {
   try {
-    const r = await json(["repo", "view", "--json", "nameWithOwner,url"], cwd, on);
-    return r?.url ? { name: r.nameWithOwner, url: r.url } : null;
+    const r = await json(["repo", "view", "--json", "nameWithOwner,url,defaultBranchRef"], cwd, on);
+    return r?.url ? { name: r.nameWithOwner, url: r.url, defaultBranch: r.defaultBranchRef?.name ?? null } : null;
   } catch { return null; }
+}
+
+// The link a reviewer can open: the pull request's own page, or the page where it would be
+// made (the branch against the default branch). A branch name is not a link: nothing can
+// open it, and what is to be reviewed is on GitHub.
+export function prLink(pr, repo, branch) {
+  if (pr?.url) return pr.url;
+  if (repo?.url && branch) {
+    const base = (repo.defaultBranch || "main").split("/").map(encodeURIComponent).join("/");
+    return `${repo.url}/compare/${base}...${branch.split("/").map(encodeURIComponent).join("/")}`;
+  }
+  return pr?.number ? `#${pr.number}` : (branch ? `branch ${branch}` : "current PR");
 }
 
 // gh accepts HOST/OWNER/REPO, also on Enterprise. Pin it to the selected run's

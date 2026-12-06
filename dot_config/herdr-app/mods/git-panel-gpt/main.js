@@ -36,7 +36,8 @@ const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 const CLAUDE = "#d97757";
 
 // ChatGPT review prompt. Override in settings.json: { "git_panel": { "chatgpt_prompt": "..." } }
-// Placeholders: {pr} = current PR number, {branch} = current branch.
+// Placeholders: {pr} = the pull request's link (the page where it would be made, when there is
+// none), {branch} = current branch.
 const CHATGPT_PROMPT = "review: {pr}. Напиши сразу все проблемы чтобы я починил их одним заходом. мб что-то отрефакторить, упростить что-то в архитектуре перед реализацией? есть ли какие-то стабильные поддерживаемые решения/библиотеки/инструменты которые уже решат мою задачу и мне не придется самому писать все это или хотя бы большую часть этого? Перепиши  план с учетом использование рефакторинга и готового. По этим замечаниям pr спланируй решение так, чтобы не внедрить этим решением новые medium/major blockes";
 
 
@@ -1058,8 +1059,9 @@ export default class GitPanel extends View {
       : CHATGPT_PROMPT;
     const h = this.current();
     const pr = this.root && h ? this.pullOf(h) : null;
-    const num = pr?.number ? `#${pr.number}` : (h?.name ? `branch ${h.name}` : "current PR");
-    return tpl.replaceAll("{pr}", num).replaceAll("{branch}", h?.name ?? "").replaceAll("<номер текущего gh pr>", num);
+    // The link, not the number: what is to be reviewed is on GitHub, and a name opens nothing.
+    const link = hub.prLink(pr, this.hub?.repo, h?.name);
+    return tpl.replaceAll("{pr}", link).replaceAll("{branch}", h?.name ?? "").replaceAll("<номер текущего gh pr>", link);
   }
 
   async askChatGPT(cx) {
