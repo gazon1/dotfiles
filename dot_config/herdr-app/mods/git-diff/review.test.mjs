@@ -9,11 +9,17 @@ import * as review from "./review.js";
 import { hunkPatch, parse, split, unified } from "./diff.js";
 import { colorPieces, language, spans } from "./syntax.js";
 
+// Without Git's own variables, and without the owner's Git configuration: a hook in a linked
+// worktree gets GIT_DIR, and with it these commands would run against the checkout the tests
+// are in, not the folder made for them.
+const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+const env = { ...own, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+
 test("review a committed branch, then its follow-up, and detect a rewritten branch or a moved fork", async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "branch-review-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (args) => {
-    const r = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+    const r = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture", "-c", "commit.gpgsign=false", ...args], { cwd, env, encoding: "utf8" });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   };
   const run = (...args) => { const r = git(args); assert.equal(r.code, 0, r.stderr); return r.stdout.trim(); };
@@ -73,7 +79,7 @@ test("stage and unstage just one hunk, keeping CRLF, the final newline state, an
   const file = "literal [1].js", path = join(cwd, file);
   const git = (args, input) => {
     const r = spawnSync("git", ["--literal-pathspecs", "-c", "user.name=Fixture", "-c", "user.email=fixture",
-      "-c", "commit.gpgsign=false", "-c", "core.filemode=true", "-c", "core.autocrlf=false", ...args], { cwd, encoding: "utf8", input });
+      "-c", "commit.gpgsign=false", "-c", "core.filemode=true", "-c", "core.autocrlf=false", ...args], { cwd, env, encoding: "utf8", input });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout;
   };

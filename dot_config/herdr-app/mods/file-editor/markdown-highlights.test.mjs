@@ -4,7 +4,7 @@ import test from "node:test";
 import { find, markdownLinks, previewHighlights } from "./edit.js";
 import { scanMarkdownImages } from "./markdown-images.mjs";
 
-const source = readFileSync(new URL("../../../../README.md", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../../../docs/tests/fixtures/document.md", import.meta.url), "utf8");
 const links = markdownLinks(source);
 const display = links?.text ?? source;
 const blocks = scanMarkdownImages(display);

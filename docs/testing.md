@@ -1,0 +1,45 @@
+# Tests
+
+The mods under `dot_config/herdr-app/mods` are checked by two different things. The pure Node
+suite is the one that runs everywhere; `herdr-app check` and the window itself are the local
+ones, and neither replaces the suite.
+
+## The pure suite
+
+    npm test
+
+That is `docs/tests/run.mjs`: it finds every committed `*.test.mjs` in the checkout and runs
+it with Node's built-in runner (`node --test`). Nothing is installed, no test needs the
+network, the Herdr window, the home directory or GitHub credentials, and the tests that use Git
+make their own temporary repositories and remove them again.
+
+One file at a time:
+
+    node --test dot_config/herdr-app/mods/git-panel/discard.test.mjs
+
+## The local checks
+
+`herdr-app check` loads a mod in Herdr's own engine and says what is wrong with it. It needs
+Herdr, so it stays on this machine. After `chezmoi apply`:
+
+    herdr-app check ~/.config/herdr-app/mods/git-panel
+
+The window itself is the smoke test no automated suite can replace: a click through the panel, a
+drag of a tab, a commit. `herdr-app shot` saves the frame, `herdr-app status` says what the
+window shows.
+
+## The harness
+
+`docs/tests/mod-view.mjs` runs a mod's view methods with an isolated Herdr host: the test
+supplies only the services the interaction uses, so no owner's app state or CLI is read. It is
+vendored from [herdr-powertools](https://github.com/stefanoginella/herdr-powertools)
+(`docs/tests/mod-view.mjs`, Apache-2.0), the project these mods come from.
+
+`docs/tests/fixtures/document.md` is the document the Markdown tests read: links, a link
+definition, pictures on their own lines, and enough text for a search to find more than three
+hundred matches.
+
+## CI
+
+`.github/workflows/checks.yml` runs `npm test` on every pull request and on every push to
+`main`: the same command, the same suite.

@@ -45,3 +45,9 @@
 .config/herdr-app/layouts/.state/
 # 800K type stubs, one copy per mod, refreshed by the app
 .config/herdr-app/mods/*/gpui-kit.d.ts
+
+# The checkout's own harness and CI: they belong to the repository, not to the home.
+# The tests read them from the checkout; chezmoi has nothing to put in $HOME.
+docs/
+package.json
+.github/

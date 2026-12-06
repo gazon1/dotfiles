@@ -151,8 +151,8 @@ test("long runs of mixed blank lines retain their source range", () => {
   assert.equal(tail.text, "\r\n\r\nFinish");
 });
 
-test("the Power Tools README displays its standalone screenshots at their original offsets", () => {
-  const text = readFileSync(new URL("../../../../README.md", import.meta.url), "utf8");
+test("the fixture document displays its standalone pictures at their original offsets", () => {
+  const text = readFileSync(new URL("../../../../docs/tests/fixtures/document.md", import.meta.url), "utf8");
   const blocks = scanMarkdownImages(text);
   const images = blocks.filter(block => block.type === "image");
   const screenshots = [...text.matchAll(/^!\[[^\n]*\]\((docs\/images\/[^()\s]+)\)$/gm)].map(match => match[1]);
