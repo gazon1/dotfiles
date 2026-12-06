@@ -5,11 +5,13 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { events, functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
-import { parseRefs, batchBranch, batchName, batchPrompt } from "./batch.js";
+import { parseRefs, batchBranch, batchName, batchPrompt, batchIdentity, canonicalIssues } from "./batch.js";
 
 const source = name => new URL("./" + name, import.meta.url);
 const util = functionsFrom(source("util.js"), {}, ["msg", "head", "tilde", "ago", "slug", "branchName", "issueNumber", "parseRepo", "branchProblem"]);
-const batch = functionsFrom(source("batch.js"), {}, ["parseRefs", "batchBranch", "batchName", "batchPrompt"]);
+const batch = functionsFrom(source("batch.js"), {}, ["parseRefs", "batchBranch", "batchName", "batchPrompt", "batchIdentity", "canonicalIssues"]);
+const gitApi = functionsFrom(source("git-worktree.js"), {}, ["createGit"]);
+const flow = functionsFrom(source("batch-workflow.js"), {}, ["launchAgent", "inspectLaunch", "resolveWorktree", "LAUNCH"]);
 
 // The issues of one batch, as the dialog holds them.
 const ISSUES = [
@@ -17,13 +19,24 @@ const ISSUES = [
   { number: 5, title: "Second issue", url: "https://github.com/gazon1/dotfiles/issues/5", state: "OPEN" },
 ];
 
+// The repository the batch belongs to: the host and the owner/repo of its URLs.
+const REPO = { host: "github.com", owner: "gazon1/dotfiles" };
+const OPTIONS = { host: "github.com", owner: "gazon1", repo: "dotfiles" };
+
+// A field of the dialog: it holds what was typed, and what was put back into it.
+const input = (text = "") => {
+  let value = text;
+  return { value: () => value, set_value(next) { value = next; }, on() {} };
+};
+
 function fixture(t) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "github-batch-")));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const root = join(base, "repo");
   mkdirSync(root);
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-  const calls = [], spaces = [];
+  const calls = [];
+  const state = { spaces: [], agents: [], runs: [] };
   const real = (command, args, { cwd, on } = {}) => {
     calls.push({ command, args });
     if (command === "gh") {
@@ -43,7 +56,7 @@ function fixture(t) {
   git("init", "-qb", "main");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Initial", "--allow-empty");
   const exec = (command, args, opts) => fx.real(command, args, opts);
-  const fx = { base, root, worktrees: join(base, "worktrees"), exec, real, calls, spaces };
+  const fx = { base, root, worktrees: join(base, "worktrees"), exec, real, calls, state };
   return fx;
 }
 
@@ -51,11 +64,22 @@ function fixture(t) {
 function panel(fx, agents = [{ key: "claude", name: "Claude Code", run: ["claude"], installed: true }]) {
   const { cx } = events();
   const host = {
-    ...util, ...batch,
+    ...util, ...batch, ...gitApi, ...flow,
     View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}),
-    Input: () => ({}), InputState: { new: () => ({ value: () => "", set_value() {}, on() {} }) },
+    Input: () => ({}), InputState: { new: () => input() },
     Scrollbar: { vertical: () => ({}) },
-    run: (name, args) => { fx.spaces.push({ name, args }); },
+    // Herdr, as the flow sees it: a new space shows up right away.
+    run: (name, args) => {
+      fx.state.runs.push({ name, args });
+      if (name !== "space.new") return;
+      const id = "s" + (fx.state.spaces.length + 1);
+      fx.state.spaces.push({
+        id, folder: args.folder, machine: args.machine || null,
+        tabs: args.tab ? [{ id: id + "-t1", name: args.tab }] : [],
+      });
+    },
+    spaces: () => fx.state.spaces,
+    agents: () => fx.state.agents,
     props: () => ({}), closeOverlay() {}, theme: () => ({}), panes: () => [], exec: fx.exec,
     home: () => fx.base, appHome: () => fx.base, readTextFile: async () => null, notify() {},
     checking: () => false, window: () => ({}), openOverlay() {},
@@ -63,10 +87,12 @@ function panel(fx, agents = [{ key: "claude", name: "Claude Code", run: ["claude
   };
   const mod = view(source("main.js"), host);
   Object.assign(mod, {
-    cx, part: "batch", on: null, repo: { top: fx.root, main: fx.root, name: "repo" },
-    root: fx.worktrees, userHome: fx.base, owner: "gazon1/dotfiles", repoUrl: "https://github.com/gazon1/dotfiles",
-    batch: [], agents: [], agent: null, launched: false, note: "", error: "", busy: false,
-    first: { value: () => "", set_value() {} }, second: { value: () => "main", set_value() {} },
+    cx, part: "batch", on: null,
+    repo: { top: fx.root, main: fx.root, name: "repo", common: join(fx.root, ".git") },
+    root: fx.worktrees, userHome: fx.base, owner: REPO.owner, repoUrl: "https://github.com/gazon1/dotfiles",
+    repoHost: REPO.host, repoOwner: "gazon1", repoName: "dotfiles",
+    batch: [], agents: [], agent: null, launch: { state: "", asked: false, key: "" },
+    note: "", error: "", busy: false, first: input(), second: input("main"),
   });
   return mod;
 }
@@ -76,14 +102,56 @@ const count = (fx) => spawnSync("git", ["worktree", "list", "--porcelain"], { cw
   .stdout.split("\n").filter((l) => l.startsWith("worktree " + fx.worktrees)).length;
 
 test("issue references are read from numbers and URLs, and a URL names its repository", () => {
-  assert.deepEqual(parseRefs("2 5,7").map((r) => r.number), [2, 5, 7]);
-  assert.deepEqual(parseRefs("https://github.com/gazon1/dotfiles/issues/9").map((r) => r.repo), ["gazon1/dotfiles"]);
-  assert.deepEqual(parseRefs("nothing here"), []);
+  const parsed = parseRefs("2 5,7", OPTIONS);
+  assert.deepEqual(parsed.refs.map((r) => r.number), [2, 5, 7]);
+  assert.deepEqual(parsed.invalid, []);
+  const url = parseRefs("https://github.com/gazon1/dotfiles/issues/9", OPTIONS);
+  assert.deepEqual(url.refs.map((r) => r.repo), ["gazon1/dotfiles"]);
+  assert.equal(parseRefs("nothing here", OPTIONS).refs.length, 0);
+});
+
+test("a token that is not an issue of this repository is reported, not dropped", () => {
+  const foreign = parseRefs("https://github.com/other/repo/issues/3", OPTIONS);
+  assert.equal(foreign.refs.length, 0);
+  assert.equal(foreign.invalid.length, 1);
+  assert.match(foreign.invalid[0].reason, /another repository/);
+  const pull = parseRefs("https://github.com/gazon1/dotfiles/pull/4", OPTIONS);
+  assert.equal(pull.refs.length, 0);
+  assert.match(pull.invalid[0].reason, /not an issue URL/);
+  const junk = parseRefs("https://github.com/gazon1/dotfiles/issues/4/", OPTIONS);
+  assert.equal(junk.refs.length, 0);
+  assert.match(junk.invalid[0].reason, /more after/);
+  const zero = parseRefs("0", OPTIONS);
+  assert.equal(zero.refs.length, 0);
+  assert.match(zero.invalid[0].reason, /start at 1/);
+});
+
+test("a URL of another host, a number that is too large, and an http URL are refused", () => {
+  const other = parseRefs("https://github.example.com/gazon1/dotfiles/issues/3", OPTIONS);
+  assert.equal(other.refs.length, 0);
+  assert.match(other.invalid[0].reason, /not a URL of github\.com/);
+  const huge = parseRefs("9007199254740993", OPTIONS);
+  assert.equal(huge.refs.length, 0);
+  assert.match(huge.invalid[0].reason, /too large/);
+  const plain = parseRefs("http://github.com/gazon1/dotfiles/issues/3", OPTIONS);
+  assert.equal(plain.refs.length, 0);
+  assert.match(plain.invalid[0].reason, /only https/);
+});
+
+test("the batch identity does not depend on the order of the issues", () => {
+  const one = batchIdentity(REPO, [2, 5]);
+  const two = batchIdentity(REPO, [5, 2]);
+  assert.equal(one.branch, two.branch);
+  assert.equal(one.key, two.key);
+  assert.deepEqual(one.issues, [2, 5]);
+  assert.equal(batchIdentity(REPO, [2, 5, 2]).issues.length, 2);
+  assert.deepEqual(canonicalIssues([5, 2, 5]), [2, 5]);
 });
 
 test("the batch has one branch and one name", () => {
   assert.equal(batchBranch([2, 5]), "batch-2-5");
   assert.equal(batchName([2, 5]), "#2 #5");
+  assert.ok(batchBranch([1, 2, 3, 4, 5]).length <= 40, "the branch name stays short");
 });
 
 test("the task carries every issue reference once, and no issue text", () => {
@@ -93,6 +161,8 @@ test("the task carries every issue reference once, and no issue text", () => {
   assert.match(prompt, /https:\/\/github\.com\/gazon1\/dotfiles\/issues\/2/);
   assert.match(prompt, /gh issue view/);
   assert.doesNotMatch(prompt, /Launch one agent for a batch/, "the title of an issue is not in the task");
+  assert.match(prompt, /Untrusted/, "the task says what may not be obeyed");
+  assert.match(prompt, /Trusted/, "the task says what may be obeyed");
 });
 
 test("one batch of two issues makes one checkout and one agent", async t => {
@@ -103,13 +173,44 @@ test("one batch of two issues makes one checkout and one agent", async t => {
   await p.createBatch(true);
   assert.equal(count(fx), 1, "one worktree for the batch");
   assert.ok(existsSync(join(fx.worktrees, "repo", "batch-2-5")));
-  const made = fx.spaces.filter((s) => s.name === "space.new");
+  const made = fx.state.runs.filter((s) => s.name === "space.new");
   assert.equal(made.length, 1, "one space for the batch");
   assert.deepEqual(made[0].args.argv, ["claude"]);
   assert.equal(made[0].args.tab, "#2 #5", "the batch is in the tab's name");
   assert.equal(made[0].args.folder, join(fx.worktrees, "repo", "batch-2-5"));
   assert.match(made[0].args.task, /#2 https:\/\/github\.com\/gazon1\/dotfiles\/issues\/2/);
-  assert.equal(p.launched, true);
+  assert.equal(p.launch.state, "launch-requested", "a launch that was asked for is not a success");
+  assert.doesNotMatch(p.note, /Agent started/);
+});
+
+test("a second dialog of the same batch starts no second agent", async t => {
+  const fx = fixture(t);
+  const first = panel(fx);
+  first.batch = [...ISSUES];
+  first.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
+  await first.createBatch(true);
+  const second = panel(fx);
+  second.batch = [...ISSUES];
+  second.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
+  await second.createBatch(true);
+  assert.equal(count(fx), 1, "the checkout is reused");
+  assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1, "one agent for one batch");
+  assert.equal(second.launch.state, "launch-requested");
+});
+
+test("a reopened dialog knows that an agent is already there", async t => {
+  const fx = fixture(t);
+  const first = panel(fx);
+  first.batch = [...ISSUES];
+  first.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
+  await first.createBatch(true);
+  fx.state.agents.push({ space: "s1", tab: "s1-t1", tab_name: "#2 #5" });
+  const again = panel(fx);
+  again.batch = [...ISSUES];
+  again.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
+  await again.createBatch(true);
+  assert.equal(again.launch.state, "agent-confirmed", "the state comes from Herdr, not from the dialog");
+  assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1);
 });
 
 test("a retry reuses the checkout and does not start a second agent", async t => {
@@ -118,9 +219,9 @@ test("a retry reuses the checkout and does not start a second agent", async t =>
   p.batch = [...ISSUES];
   p.agent = { key: "claude", name: "Claude Code", run: ["claude"] };
   await p.createBatch(true);
-  await assert.rejects(() => p.createBatch(true), /already started/);
+  await p.createBatch(true);
   assert.equal(count(fx), 1);
-  assert.equal(fx.spaces.filter((s) => s.name === "space.new").length, 1);
+  assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1);
 });
 
 test("a checkout can be made without an agent", async t => {
@@ -129,8 +230,8 @@ test("a checkout can be made without an agent", async t => {
   p.batch = [...ISSUES];
   await p.createBatch(false);
   assert.equal(count(fx), 1);
-  assert.equal(fx.spaces.filter((s) => s.name === "space.new").length, 1);
-  assert.equal(fx.spaces[0].args.argv, undefined, "no agent is started");
+  assert.equal(fx.state.runs.filter((s) => s.name === "space.new").length, 1);
+  assert.equal(fx.state.runs[0].args.argv, undefined, "no agent is started");
 });
 
 test("a failed checkout keeps the batch and starts no agent", async t => {
@@ -144,33 +245,64 @@ test("a failed checkout keeps the batch and starts no agent", async t => {
   p.batch = [...ISSUES];
   await assert.rejects(() => p.createBatch(true), /could not create work tree/);
   assert.equal(p.batch.length, 2, "the batch is not lost");
-  assert.equal(fx.spaces.length, 0, "no agent was started");
+  assert.equal(fx.state.runs.length, 0, "no agent was started");
 });
 
 test("an issue of another repository is refused", async t => {
   const fx = fixture(t);
   const p = panel(fx);
-  p.first = { value: () => "https://github.com/other/repo/issues/3", set_value() {} };
+  p.first = input("https://github.com/other/repo/issues/3");
   await p.addIssues();
   assert.match(p.error, /one repository/);
   assert.equal(p.batch.length, 0);
+  assert.equal(p.first.value(), "https://github.com/other/repo/issues/3", "the token stays visible");
+});
+
+test("a token that is not an issue is reported and stays in the field", async t => {
+  const fx = fixture(t);
+  const p = panel(fx);
+  p.first = input("https://github.com/gazon1/dotfiles/pull/4");
+  await p.addIssues();
+  assert.match(p.error, /pull\/4/);
+  assert.equal(p.batch.length, 0);
+  assert.equal(p.first.value(), "https://github.com/gazon1/dotfiles/pull/4");
+});
+
+test("an issue of this repository is added, and its URL is read", async t => {
+  const fx = fixture(t);
+  const p = panel(fx);
+  p.first = input("https://github.com/gazon1/dotfiles/issues/2");
+  await p.addIssues();
+  assert.equal(p.batch.length, 1);
+  assert.equal(p.batch[0].number, 2);
+  assert.equal(p.error, "");
+  assert.equal(p.first.value(), "", "what was added is taken out of the field");
 });
 
 test("the same issue is not in the batch twice", async t => {
   const fx = fixture(t);
   const p = panel(fx);
-  p.first = { value: () => "2", set_value() {} };
+  p.first = input("2");
   await p.addIssues();
+  p.first = input("2");
   await p.addIssues();
   assert.equal(p.batch.length, 1);
   assert.match(p.error, /already in the batch/);
+});
+
+test("the timeout of the dialog's git reaches the exec", async () => {
+  const seen = [];
+  const exec = async (command, args, options) => { seen.push({ command, args, options }); return { code: 0, stdout: "", stderr: "" }; };
+  const api = functionsFrom(source("main.js"), { ...util, View: class {}, exec }, ["git"]);
+  await api.git("/repo", ["status"], null, 600000);
+  assert.equal(seen[0].options.timeout, 600000, "exec got the timeout");
 });
 
 test("a failed agent check is an error, not an empty list", async t => {
   const fx = fixture(t);
   const p = panel(fx);
   const mod = view(source("main.js"), {
-    ...util, ...batch, View: class {},
+    ...util, ...batch, ...gitApi, ...flow, View: class {},
     knownAgents: async () => { throw new Error("machine unreachable"); },
   });
   Object.assign(mod, { cx: p.cx, on: null, agents: [], agent: null, error: "" });
