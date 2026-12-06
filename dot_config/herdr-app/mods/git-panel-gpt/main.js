@@ -100,6 +100,13 @@ const checkColor = (t, state) => (state === "fail" ? t.ansi1 : state === "runnin
 const RANK = (state) => (state === "fail" ? 0 : state === "running" ? 1 : state === null ? 3 : 2);
 const branchPill = (p) => p.kind === "head" || p.kind === "remote";
 
+// The browser session of a worktree: every worktree gets one of its own, so a review
+// here never lands in the tab another worktree's review opened.
+const sessionName = (root) => {
+  const parts = (root || "").split("/").filter(Boolean);
+  return `git-panel-${(parts.slice(-2).join("-") || "main").replace(/[^\w.-]+/g, "-")}`;
+};
+
 // A mod pane (the diff, the editor) is in no folder: while one has the focus, the panel goes
 // on showing the repository of the terminal that had it before, in that tab. With nothing
 // held (a reload of the mod empties `held`, and a tab can come back with its mod pane
@@ -1070,9 +1077,12 @@ export default class GitPanel extends View {
     this.busy = "chatgpt"; this.note = null; cx.notify();
     try {
       // shortcut: uses chatgpt/send adapter (opens chatgpt.com, fills prompt, sends). User must be logged in.
-      const opened = await exec("chrome-use", ["open", "https://chatgpt.com/"], { timeout: 30000 });
+      // A session of this worktree's own, and a new tab in it: the review of one worktree
+      // must not land in the tab another worktree's review opened.
+      const session = ["--session", sessionName(this.root)];
+      const opened = await exec("chrome-use", [...session, "open", "https://chatgpt.com/", "--new-tab"], { timeout: 30000 });
       if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
-      const r = await exec("chrome-use", ["site", "chatgpt/send", "--new", text], { timeout: 120000 });
+      const r = await exec("chrome-use", [...session, "site", "chatgpt/send", "--new", text], { timeout: 120000 });
       if (r.code !== 0) throw new Error((r.stderr || r.stdout || "chatgpt send failed").trim().slice(0, 400));
       this.say("Sent to ChatGPT");
     } catch (e) {

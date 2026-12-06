@@ -42,3 +42,23 @@ test("without a pull request, the prompt carries the compare link", () => {
   });
   assert.equal(panel.chatgptPrompt(), "review https://github.com/o/r/compare/main...feature/x of feature/x");
 });
+
+test("each worktree reviews in a browser session of its own, in a new tab", async () => {
+  const calls = [];
+  const panel = view(main, {
+    hub, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
+    exec: async (cmd, args) => { calls.push([cmd, args]); return { code: 0, stdout: "", stderr: "" }; },
+  });
+  Object.assign(panel, {
+    root: "/home/max/.herdr/worktrees/chezmoi/2", heads: [{ name: "feature/x", sha: "abc" }],
+    status: { branch: "feature/x" }, remotes: [],
+    hub: { repo: { name: "o/r", url: "https://github.com/o/r", defaultBranch: "main" }, prs: [] },
+  });
+  await panel.askChatGPT({ notify() {} });
+  assert.equal(calls.length, 2);
+  for (const [cmd, args] of calls) {
+    assert.equal(cmd, "chrome-use");
+    assert.equal(args.slice(0, 2).join(" "), "--session git-panel-chezmoi-2");
+  }
+  assert.ok(calls[0][1].includes("--new-tab"));
+});
