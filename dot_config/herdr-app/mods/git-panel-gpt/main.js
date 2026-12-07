@@ -28,6 +28,7 @@ import * as browser from "./browser.js";
 import * as git from "./git.js";
 import * as write from "./write.js";
 import * as checkout from "./checkout.js";
+import * as links from "./links.js";
 import { layout as lanes, TOP, MID } from "./lanes.js";
 
 const MOD = "git-panel-gpt";
@@ -704,11 +705,11 @@ export default class GitPanel extends View {
       const repo = hub.runRepo(r.run, this.hub?.repo?.url);
       if (repo) openOverlay({ mod: MOD, kind: "window", key: "git-graph.failure", width: 0.65, height: 0.67,
         props: { failure: { root: r.root, on: r.on, repo, run: r.run } } });
-      else if (/^https:\/\//.test(r.run?.url || "")) cx.open_url(r.run.url);
+      else await links.openLink(r.run?.url, cx);
       return;
     }
     if (r.op === "copy") { cx.write_to_clipboard(String(r.text ?? "")); this.say("Copied"); return; }
-    if (r.op === "url") { if (/^https:\/\//.test(r.url ?? "")) cx.open_url(r.url); return; }
+    if (r.op === "url") { await links.openLink(r.url, cx); return; }
     if (r.op === "edit") { this.edit(r.path); return; }
     if (r.op === "choose-review-base") { this.branches(r); return; }
     if (r.op === "review-branch") {

@@ -8,6 +8,8 @@ const main = new URL("./main.js", import.meta.url);
 const hubURL = new URL("./hub.js", import.meta.url);
 const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "chatOfKey", "repoId", "readChats", "mergeChats", "pruneChats", "WEEK", "KEY"]);
 const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabId", "tabLabel", "tabLabelled"]);
+// The links of the panel: the way a link is opened.
+const linksOf = (exec) => functionsFrom(new URL("./links.js", import.meta.url), { exec }, ["openLink"]);
 
 // gh, as the tests answer it: the merged pull request of "feature/x" is the one of "abc".
 const MERGED = { number: 12, title: "Add the thing", url: "https://github.com/o/r/pull/12",
@@ -91,7 +93,7 @@ test("a part that could not be read says so, and the other parts are still read"
 
 // A panel on a branch, with what GitHub said about it.
 function panel(o = {}) {
-  const mod = view(main, { hub, chat, browser, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }) });
+  const mod = view(main, { hub, chat, browser, links: linksOf(async () => ({ code: 0, stdout: "", stderr: "" })), settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }) });
   Object.assign(mod, {
     root: "/work", heads: [{ name: "feature/x", sha: o.sha ?? "abc" }], status: { branch: "feature/x" },
     remotes: o.remotes ?? [],
@@ -130,17 +132,18 @@ test("a branch that is not on GitHub gets no comparison link", async () => {
 
 test("each worktree reviews in a browser session of its own", async () => {
   const calls = [];
+  const exec = async (cmd, args) => {
+    calls.push([cmd, args]);
+    // A tab of its own for the pull request, and the tabs of the session.
+    if (args.includes("tab") && args.includes("new")) return { code: 0, stdout: JSON.stringify({ data: { tabId: "t9" } }), stderr: "" };
+    if (args.includes("list")) return { code: 0, stdout: JSON.stringify({ data: { tabs: [] } }), stderr: "" };
+    // The composer of the page is read with eval: chrome-use prints the answer as JSON.
+    if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
   const mod = view(main, {
-    hub, chat, browser, settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
-    exec: async (cmd, args) => {
-      calls.push([cmd, args]);
-      // A tab of its own for the pull request, and the tabs of the session.
-      if (args.includes("tab") && args.includes("new")) return { code: 0, stdout: JSON.stringify({ data: { tabId: "t9" } }), stderr: "" };
-      if (args.includes("list")) return { code: 0, stdout: JSON.stringify({ data: { tabs: [] } }), stderr: "" };
-      // The composer of the page is read with eval: chrome-use prints the answer as JSON.
-      if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
-      return { code: 0, stdout: "", stderr: "" };
-    },
+    hub, chat, browser, links: linksOf(exec), settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
+    exec,
     localStorage: { getItem: () => null, setItem: () => {} },
   });
   Object.assign(mod, {

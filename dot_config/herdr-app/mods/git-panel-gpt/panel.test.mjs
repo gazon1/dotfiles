@@ -8,6 +8,8 @@ const main = new URL("./main.js", import.meta.url);
 const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "chatOf", "chatOfKey", "repoId", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
 const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabId", "tabLabel", "tabLabelled"]);
 const hubApi = functionsFrom(new URL("./hub.js", import.meta.url), {}, ["prLink"]);
+// The links of the panel: the way a link is opened.
+const linksOf = (exec) => functionsFrom(new URL("./links.js", import.meta.url), { exec }, ["openLink"]);
 
 // The pull request the tests are about, and the tab of its own in the browser.
 const PR = "github.com/o/r#7";
@@ -28,9 +30,10 @@ function storage() {
 }
 
 const panel = (o = {}) => {
+  const exec = o.exec ?? (async () => ({ code: 0, stdout: "", stderr: "" }));
   const mod = view(main, {
-    hub: { ...hubApi, ...(o.hub ?? {}) }, chat, browser, localStorage: storage(),
-    settings: () => ({}), exec: o.exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })),
+    hub: { ...hubApi, ...(o.hub ?? {}) }, chat, browser, links: linksOf(exec), localStorage: storage(),
+    settings: () => ({}), exec,
   });
   Object.assign(mod, {
     root: "/w", on: null, heads: [], remotes: [], status: { branch: "feature/x" },
@@ -228,4 +231,47 @@ test("a tab that shows another chat is not the chat of the pull request", async 
   // request is put in front first, and no other tab is touched.
   assert.ok(calls.some((c) => c.includes("tab select t2")), "the tab of this pull request is put in front");
   assert.ok(!calls.some((c) => c.includes("tab new")), "and it is not a new tab");
+});
+
+test("a link of the panel is opened in the browser that is already running", async () => {
+  const calls = [];
+  const exec = async (command, args) => {
+    calls.push([command, ...args].join(" "));
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const mod = panel({ exec });
+  const opened = [];
+  const cx = { open_url: (u) => opened.push(u), notify() {}, spawn() {} };
+  await mod.act({ op: "url", url: "https://github.com/o/r/pull/7" }, cx);
+  // The app's own way to open a link leaves it closed when a browser is running.
+  assert.deepEqual(calls, ["xdg-open https://github.com/o/r/pull/7"], "the browser of the system is asked");
+  assert.deepEqual(opened, [], "the app's own way is not used");
+});
+
+test("a link is opened the app's way when the browser of the system is not there", async () => {
+  const calls = [];
+  const exec = async (command, args) => {
+    calls.push([command, ...args].join(" "));
+    return { code: 1, stdout: "", stderr: "xdg-open: not found" };
+  };
+  const mod = panel({ exec });
+  const opened = [];
+  const cx = { open_url: (u) => opened.push(u), notify() {}, spawn() {} };
+  await mod.act({ op: "url", url: "https://github.com/o/r/pull/7" }, cx);
+  assert.deepEqual(calls, ["xdg-open https://github.com/o/r/pull/7"], "the browser of the system is asked");
+  assert.deepEqual(opened, ["https://github.com/o/r/pull/7"], "the app opens the link itself");
+});
+
+test("a link that is not a link is not opened", async () => {
+  const calls = [];
+  const exec = async (command, args) => {
+    calls.push([command, ...args].join(" "));
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const mod = panel({ exec });
+  const opened = [];
+  const cx = { open_url: (u) => opened.push(u), notify() {}, spawn() {} };
+  await mod.act({ op: "url", url: "file:///etc/passwd" }, cx);
+  assert.deepEqual(calls, [], "nothing is opened");
+  assert.deepEqual(opened, [], "nothing is opened");
 });

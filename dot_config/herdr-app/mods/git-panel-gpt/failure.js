@@ -4,6 +4,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { closeOverlay, props, settings, theme } from "herdr";
 import { failedJobs, failedLog } from "./hub.js";
+import { openLink } from "./links.js";
 
 function button(t, id, label, click) {
   return div().id(id).flex_none().px(9).py(5).rounded(5).cursor_pointer().bg(t.raised)
@@ -65,7 +66,7 @@ export default class Failure {
       })
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().truncate().font_semibold().text_size(15).child(run.name || "Failed workflow"))
-        .child(button(t, "ci-web", "Open on GitHub", (cx) => cx.open_url(run.url)))
+        .child(button(t, "ci-web", "Open on GitHub", (cx) => openLink(run.url, cx)))
         .child(button(t, "ci-close", "Close", () => closeOverlay(this.overlay))))
       .when(this.jobs.length > 0, (el) => el.child(v_flex().id("ci-jobs").flex_none().h(Math.min(116, 27 * this.jobs.length)).overflow_y_scrollbar()
         .children(this.jobs.map((j) => h_flex().id(`ci-job-${j.id}`).h(27).flex_none().items_center().px(7).gap(6)

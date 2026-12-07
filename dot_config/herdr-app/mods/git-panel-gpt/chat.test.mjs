@@ -9,6 +9,8 @@ const chat = functionsFrom(new URL("./chat.js", import.meta.url), {},
   ["chatKey", "chatOf", "chatOfKey", "repoId", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
 const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabId", "tabLabel", "tabLabelled"]);
 const hub = functionsFrom(new URL("./hub.js", import.meta.url), {}, ["prLink", "mergedOf"]);
+// The links of the panel: the way a link is opened.
+const linksOf = (exec) => functionsFrom(new URL("./links.js", import.meta.url), { exec }, ["openLink"]);
 
 // The storage of the browser, for one test.
 function storage() {
@@ -35,23 +37,24 @@ function panel(calls, o = {}) {
   const label = browser.tabLabel(key);
   const saved = (o.chats ?? {})[key];
   const tabs = saved ? [{ tabId: "t2", label, url: saved.url }] : [];
+  const exec = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (o.onCall) await o.onCall(state.mod, cmd, args);
+    // A tab of its own is opened for a pull request without a chat.
+    if (args.includes("tab") && args.includes("new")) return { code: 0, stdout: JSON.stringify({ data: { tabId: "t9", label } }), stderr: "" };
+    if (args.includes("list")) return { code: 0, stdout: JSON.stringify({ data: { tabs } }), stderr: "" };
+    // The composer of the page is read with eval: chrome-use prints the answer of the
+    // expression as JSON, and an empty composer is an empty string.
+    if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
+    if (args.includes("url") || args[args.length - 2] === "url") return { code: 0, stdout: "✓ https://chatgpt.com/c/" + CONV, stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
   const mod = view(main, {
-    hub: o.hub ?? hub, chat, browser, localStorage: store,
+    hub: o.hub ?? hub, chat, browser, links: linksOf(exec), localStorage: store,
     settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
     appHome: () => "/home/u/.config/herdr-app",
     readTextFile: async () => o.settingsFile ?? "{}",
-    exec: async (cmd, args) => {
-      calls.push([cmd, args]);
-      if (o.onCall) await o.onCall(state.mod, cmd, args);
-      // A tab of its own is opened for a pull request without a chat.
-      if (args.includes("tab") && args.includes("new")) return { code: 0, stdout: JSON.stringify({ data: { tabId: "t9", label } }), stderr: "" };
-      if (args.includes("list")) return { code: 0, stdout: JSON.stringify({ data: { tabs } }), stderr: "" };
-      // The composer of the page is read with eval: chrome-use prints the answer of the
-      // expression as JSON, and an empty composer is an empty string.
-      if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
-      if (args.includes("url") || args[args.length - 2] === "url") return { code: 0, stdout: "✓ https://chatgpt.com/c/" + CONV, stderr: "" };
-      return { code: 0, stdout: "", stderr: "" };
-    },
+    exec,
   });
   state.mod = mod;
   Object.assign(mod, {
