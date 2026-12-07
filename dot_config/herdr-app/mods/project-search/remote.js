@@ -34,7 +34,14 @@
 // save without the lock: if it cannot be taken, the save is not made. Where `flock` is there
 // (Linux), the lock is a file it holds, and the kernel lets it go when the save is cut off.
 // Where it is not (a Mac has none), the lock is a folder of our own: making a folder is
-// atomic, so two saves cannot both take it, and it is taken again when it is old.
+// atomic, so two saves cannot both take it. The number of the save that holds it is written
+// in the folder: a lock whose save is gone is taken again, and a lock whose save is still
+// running is never taken away from it, however long that save takes. A lock that says nothing
+// about a save is never taken either: how old it is says nothing about who holds it.
+//
+// The copy that takes the place of the file keeps its mode and its owner. When they cannot be
+// kept -- a file of another account, for instance -- the save is not made: a file whose
+// permissions changed under the one who saved it is worse than a file that was not saved.
 import { exec } from "herdr";
 
 // $1: look | part | done | drop   $2: the file   $3: the id of this save
@@ -120,29 +127,44 @@ part|done)
     flock -x 9 || exit 1
   else
     # Where flock is not there (a Mac has none), the lock is a folder of our own: making a
-    # folder is atomic, so two saves cannot both take it. A folder that is old was left by a
-    # save that was cut off: it is taken again.
+    # folder is atomic, so two saves cannot both take it. The number of the save that holds it
+    # is written in it: a lock whose save is gone is taken again, and a lock whose save is
+    # still running is never taken away from it, however long that save takes.
     tries=0
     while :; do
       if mkdir -- "$lock.d" 2>/dev/null; then break; fi
       if [ ! -d "$lock.d" ]; then exit 1; fi
-      if [ -n "$(find "$lock.d" -type d -mmin +5 2>/dev/null)" ]; then
-        rmdir -- "$lock.d" 2>/dev/null
-      fi
+      holder=$(cat -- "$lock.d/pid" 2>/dev/null)
+      case $holder in
+        '' | *[!0-9]*)
+          # The number is not there: the lock says nothing about a save, and how old it is says
+          # nothing either. It is not taken.
+          ;;
+        *)
+          # The save that holds the lock is not running any more: the lock is taken again.
+          if ! kill -0 "$holder" 2>/dev/null; then
+            rm -f -- "$lock.d/pid" 2>/dev/null
+            rmdir -- "$lock.d" 2>/dev/null
+          fi
+          ;;
+      esac
       tries=$((tries + 1))
       if [ "$tries" -gt 60 ]; then echo "Another save of this file is in progress" >&2; exit 1; fi
       sleep 1
     done
+    printf '%s\n' "$$" > "$lock.d/pid" || exit 1
     # The lock is let go when the save ends, however it ends.
-    trap "rmdir -- $lock.d 2>/dev/null" 0
+    trap "rm -f -- '$lock.d/pid' 2>/dev/null; rmdir -- '$lock.d' 2>/dev/null" 0
   fi
   if [ -e "$orig" ]; then
     # It was there when it was read: it must be the same now, byte for byte.
     if [ -d "$dst" ]; then cleanup; exit 17; fi
-    if ! cp -p -- "$dst" "$stage" 2>/dev/null && ! cp -- "$dst" "$stage" 2>/dev/null; then
+    # The copy keeps the mode and the owner of the file. When they cannot be kept, the save is
+    # not made: the file stays as it is, with the mode and the owner it had.
+    if ! cp -p -- "$dst" "$stage" 2>/dev/null; then
       cleanup
-      if [ -e "$dst" ] || [ -L "$dst" ]; then exit 1; fi
-      exit 17
+      echo "The mode and the owner of the file could not be kept" >&2
+      exit 1
     fi
     cmp -s -- "$stage" "$orig" || { rm -f "$stage"; exit 17; }
     # The text is the same as what is there: nothing to write, and the file keeps its time.
