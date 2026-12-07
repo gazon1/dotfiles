@@ -72,6 +72,34 @@ describe(title, () => {
     assert.equal(statSync(file).mode & 0o777, 0o750);
   });
 
+  it("the setuid and setgid bits of the file are kept", async () => {
+    const dir = scratch("remote");
+    const file = join(dir, "a.sh");
+    write_(file, "old");
+    // The text is written before the attributes are put on the file: writing it first would
+    // take the setuid bit and the setgid bit away.
+    chmodSync(file, 0o4755);
+    await write(file, null, "new", "old");
+    assert.equal(statSync(file).mode & 0o7777, 0o4755, "the setuid bit is kept");
+    chmodSync(file, 0o2755);
+    await write(file, null, "newer", "new");
+    assert.equal(statSync(file).mode & 0o7777, 0o2755, "the setgid bit is kept");
+  });
+
+  it("the capabilities of the file are kept", async () => {
+    const dir = scratch("remote");
+    const file = join(dir, "a.sh");
+    write_(file, "old");
+    // What the program is allowed to do is part of the file: the copy that takes its place
+    // keeps it, or the save is not made.
+    const set = spawnSync("sh", ["-c", 'setcap cap_net_bind_service+ep "$1"', "sh", file], { encoding: "utf8" });
+    if (set.status !== 0) return; // this account cannot give a file capabilities: nothing to keep
+    await write(file, null, "new", "old");
+    const got = spawnSync("sh", ["-c", 'getcap "$1"', "sh", file], { encoding: "utf8" }).stdout.trim();
+    assert.match(got, /cap_net_bind_service/);
+    assert.deepEqual(leftovers(dir), []);
+  });
+
   it("a file that is not there is made", async () => {
     const dir = scratch("remote");
     const file = join(dir, "a.txt");
@@ -412,6 +440,44 @@ describe(title, () => {
       await assert.rejects(() => write(file, null, "new", "old"), /now at/);
     } finally { path = process.env.PATH; }
     assert.equal(read(join(dir, "a.txt/stage")), "new", "the file is still there");
+  });
+
+  it("a folder that takes the name the file comes out to does not swallow the file", async () => {
+    const dir = scratch("remote");
+    const file = join(dir, "a.txt");
+    write_(file, "old");
+    // The name the file comes out to is taken by a folder in between the check and the move:
+    // the name is a name and not a folder, so the file is not put inside it -- it comes out
+    // under the next name that is free, and the save says where it is.
+    const fake = scratch("fake");
+    write_(join(fake, "mv"), `#!/bin/sh
+  home=$(dirname "$0")
+  for a in "$@"; do last=$a; done
+  n=$(cat "$home/.n" 2>/dev/null || echo 0)
+  n=$((n + 1))
+  echo "$n" > "$home/.n"
+  # The first move is the one that gives the file its name: a folder takes it in between.
+  if [ "$n" = 1 ]; then rm -f "$last"; mkdir -p "$last"; fi
+  # The second move is the one that brings the file out of that folder: the name it would come
+  # out to is taken by a folder in between.
+  if [ "$n" = 2 ]; then mkdir -p "$last"; fi
+  exec /bin/mv "$@"
+  `);
+    chmodSync(join(fake, "mv"), 0o755);
+    path = `${fake}:${process.env.PATH}`;
+    let said = "", failed = false;
+    try { await write(file, null, "new", "old"); }
+    catch (e) { failed = true; said = String(e?.message ?? e); }
+    finally { path = process.env.PATH; }
+    assert.equal(failed, true, "the save should have failed");
+    assert.match(said, /now at/, "the save says where the file is");
+    // The folder that took the name holds nothing of ours.
+    assert.deepEqual(readdirSync(join(dir, "a.txt.saved")), []);
+    // And the file is where the save says it is.
+    const where = said.match(/now at (.+)/)?.[1]?.trim();
+    assert.ok(where, "the save says where the file is");
+    assert.equal(read(where), "new");
+    assert.deepEqual(leftovers(dir), []);
   });
 
   it("the file is not written where there is no flock, and it says why", async () => {

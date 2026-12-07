@@ -34,8 +34,10 @@ if [ -e "$dst" ] || [ -L "$dst" ]; then
 fi
 [ -e "$src" ] || [ -L "$src" ] || exit 18
 
-# The number of a file: what ends up under the new name must be the file that was moved.
-num() { i=$(ls -di -- "$1" 2>/dev/null); i=${i%% *}; printf %s "$i"; }
+# The number of a file: the disk it is on and its number there. What ends up under the new name
+# must be the file that was moved. A move to another disk makes a copy, with a number of its
+# own: the number is taken again from where the file is then.
+num() { stat -c '%d:%i' -- "$1" 2>/dev/null; }
 ino=$(num "$src")
 
 # Is this file the one that was moved?
@@ -59,14 +61,30 @@ back() {
   if [ ! -d "$to" ]; then
     # The move is checked, and not taken for granted: 'mv -n' moves nothing when the name is
     # taken, and says nothing about it.
-    if mv -n -- "$from" "$to" 2>/dev/null && [ ! -e "$from" ] && [ ! -L "$from" ] && ours "$to"; then
-      return 0
+    was=$(num "$from")
+    # The name is a name, not a folder: 'mv -T' does not put the file inside a folder that
+    # takes the name.
+    if mv -T -n -- "$from" "$to" 2>/dev/null && [ ! -e "$from" ] && [ ! -L "$from" ]; then
+      now=$(num "$to")
+      # The same number: it is the file that was moved.
+      if [ "$now" = "$was" ]; then
+        ino=$now
+        return 0
+      fi
+      # Another disk: the file is a copy of it now, with a number of its own. A folder cannot
+      # be moved to another disk, so what was moved is a file, and it is not inside a folder
+      # that took the name.
+      if [ "${was%%:*}" != "${now%%:*}" ] && [ ! -d "$to" ]; then
+        ino=$now
+        return 0
+      fi
     fi
   fi
   # A folder took the name: the file is inside it, under the name of its own. It comes out.
   if [ -e "$to/$b" ] && ours "$to/$b"; then
-    if mv -n -- "$to/$b" "$from" 2>/dev/null && [ ! -e "$to/$b" ] && [ ! -L "$to/$b" ]; then
+    if mv -T -n -- "$to/$b" "$from" 2>/dev/null && [ ! -e "$to/$b" ] && [ ! -L "$to/$b" ]; then
       left=$from
+      ino=$(num "$from")
     else
       left=$to/$b
     fi
@@ -124,6 +142,12 @@ else
   hname=herdr-move-$tag
   held=$side/$hname
   mv -- "$src" "$held" || { rm -rf -- "$side"; exit 19; }
+  # Where the file is now: a folder that took the name of the folder it was moved to takes the
+  # file with it, under the name of its own.
+  if [ -e "$held/$name" ] && ours "$held/$name"; then at=$held/$name; else at=$held; fi
+  # The move may have crossed disks: the file is a copy then, with a number of its own, and
+  # the number is taken again from where the file is now.
+  if [ -e "$at" ]; then ino=$(num "$at"); fi
   if [ -e "$held/$name" ] && ours "$held/$name"; then
     # A folder took the name of its own: the file is inside it. It comes out, or it says
     # where it is.
@@ -134,7 +158,7 @@ else
   mv -n -- "$held" "$dst" 2>/dev/null
   if [ -e "$dst/$hname" ] || [ -L "$dst/$hname" ]; then
     # A folder took the name: the file is inside it, under the name of its own. It comes out.
-    mv -n -- "$dst/$hname" "$held" 2>/dev/null
+    mv -T -n -- "$dst/$hname" "$held" 2>/dev/null
   fi
   if [ -e "$held" ] || [ -L "$held" ]; then
     # The name was taken in between: the file goes back where it came from, if that name is
@@ -144,6 +168,13 @@ else
     if back "$held" "$src"; then rm -rf -- "$side"; exit $why; fi
     case $left in "$side"/*) ;; *) rm -rf -- "$side" ;; esac
     echo "The file is now at $left" >&2
+    exit 19
+  fi
+  # The file is where it was to go, and it is the file that was moved: the move was inside one
+  # folder, so it kept its number.
+  if ! ours "$dst"; then
+    rm -rf -- "$side"
+    echo "The file is now at $dst" >&2
     exit 19
   fi
   rm -rf -- "$side"

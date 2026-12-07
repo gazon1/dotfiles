@@ -2,6 +2,7 @@
 // that could not look everywhere. The shell is run as the app runs it, with ripgrep itself.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { functionsFrom } from "./mod-view.mjs";
@@ -143,4 +144,95 @@ test("a search leaves nothing of itself behind", async () => {
   process.env.TMPDIR = home;
   try { await ask(dir, {}); } finally { process.env.TMPDIR = before; }
   assert.deepEqual(readdirSync(home).filter((n) => n.startsWith("herdr-project-search")), []);
+});
+
+// A search that goes on, and is stopped: what it started has to go with it. This search is
+// started and not waited for, so the shell has to be able to run in the background.
+const running = (script, args, opts = {}) => new Promise((done) => {
+  const c = spawn("sh", ["-c", script, "sh", ...args], { encoding: "utf8", ...opts });
+  let out = "", err = "";
+  c.stdout.on("data", (d) => (out += d));
+  c.stderr.on("data", (d) => (err += d));
+  c.on("close", (code) => done({ code: code ?? 0, stdout: out, stderr: err }));
+});
+
+const live = { exec: (cmd, args, opts) => running(args[1], args.slice(3), { cwd: opts?.cwd }) };
+const runner = functionsFrom(OPS, { ...host, ...live }, ["find", "stop"]);
+
+// A process that is still there, and not a leftover of its own.
+const alive = (pid) => {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
+    return state !== "Z" && state !== "X";
+  } catch { return false; }
+};
+
+const waitFor = async (what) => {
+  for (let i = 0; i < 200; i++) {
+    if (what()) return;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error("it never happened");
+};
+
+// A ripgrep that goes on for a minute, and says what it and its own child are.
+const fakeRg = (mark) => {
+  const dir = scratch("fake");
+  writeFileSync(join(dir, "rg"), `#!/bin/sh
+echo $$ > "${mark}/pid"
+sleep 60 &
+echo $! > "${mark}/child"
+wait
+`);
+  chmodSync(join(dir, "rg"), 0o755);
+  return dir;
+};
+
+const options = { query: "hello", cs: false, word: false, regex: false, ignored: false, include: "", exclude: "", replacing: false, to: "" };
+
+test("stopping a search ends ripgrep and everything it started", async () => {
+  const dir = scratch("search");
+  writeFileSync(join(dir, "a.txt"), "hello there\n");
+  const mark = scratch("mark");
+  const fake = fakeRg(mark);
+  const path = process.env.PATH;
+  process.env.PATH = `${fake}:${path}`;
+  try {
+    const search = runner.find(dir, null, options, () => false, "canceltoken");
+    await waitFor(() => existsSync(join(mark, "pid")));
+    const pid = Number(readFileSync(join(mark, "pid"), "utf8").trim());
+    const child = Number(readFileSync(join(mark, "child"), "utf8").trim());
+    assert.equal(alive(pid), true, "ripgrep is running");
+    await runner.stop("canceltoken", null);
+    await search;
+    await waitFor(() => !alive(pid));
+    assert.equal(alive(pid), false, "ripgrep is gone");
+    assert.equal(alive(child), false, "what ripgrep started is gone too");
+  } finally { process.env.PATH = path; }
+});
+
+test("stopping one search leaves another alone", async () => {
+  const dir = scratch("search");
+  writeFileSync(join(dir, "a.txt"), "hello there\n");
+  const markA = scratch("markA"), markB = scratch("markB");
+  const fakeA = fakeRg(markA), fakeB = fakeRg(markB);
+  const path = process.env.PATH;
+  try {
+    process.env.PATH = `${fakeA}:${path}`;
+    const one = runner.find(dir, null, options, () => false, "tokenone");
+    await waitFor(() => existsSync(join(markA, "pid")));
+    const pidA = Number(readFileSync(join(markA, "pid"), "utf8").trim());
+    process.env.PATH = `${fakeB}:${path}`;
+    const two = runner.find(dir, null, options, () => false, "tokentwo");
+    await waitFor(() => existsSync(join(markB, "pid")));
+    const pidB = Number(readFileSync(join(markB, "pid"), "utf8").trim());
+    await runner.stop("tokenone", null);
+    await one;
+    await waitFor(() => !alive(pidA));
+    assert.equal(alive(pidA), false, "the search that was stopped is gone");
+    assert.equal(alive(pidB), true, "the other search is still at work");
+    await runner.stop("tokentwo", null);
+    await two;
+  } finally { process.env.PATH = path; }
 });

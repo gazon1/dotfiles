@@ -7,9 +7,11 @@ import { functionsFrom } from "./mod-view.mjs";
 const MATCH = new URL("../../dot_config/herdr-app/mods/go-to-file/match.js", import.meta.url);
 const { read, index, rank, parse, pattern } = functionsFrom(MATCH, {}, ["read", "index", "rank", "parse", "pattern"]);
 
-// What the listing program said: the repository's top folder, the folder asked, the files, and
-// an empty line that says the answer is whole.
-const listed = (paths, top = "", under = "") => `${top}\n${under}\n${paths.map((p) => `./${p}`).join("\n")}\n\n`;
+// What the listing program said: the repository's top folder, the folder asked, the files (each
+// ended by a byte of its own, so that a name may hold a line break), and an empty line that
+// says the answer is whole.
+const listed = (paths, top = "", under = "") =>
+  `${top}\n${under}\n${paths.map((p) => `./${p}`).join("\0")}${paths.length ? "\0" : ""}\n`;
 
 test("the files that were listed are the files that are there", () => {
   const got = read(listed(["src/main.js", "src/util.js", "README.md"]), "/work");
@@ -26,9 +28,21 @@ test("a listing with more files than are asked for says that it was cut", () => 
 });
 
 test("a listing that was cut short says so", () => {
-  const got = read("top\nunder\n./src/main.js\n./src/util.js\n", "/work");
+  const got = read("top\nunder\n./src/main.js\0./src/util.js\0", "/work");
   assert.equal(got.cut, true);
   assert.deepEqual([...got.paths], ["src/main.js", "src/util.js"]);
+});
+
+test("a listing that was cut in the middle of a name does not have that name", () => {
+  const got = read("top\nunder\n./src/main.js\0./src/ut", "/work");
+  assert.equal(got.cut, true);
+  assert.deepEqual([...got.paths], ["src/main.js"]);
+});
+
+test("a name with a line break in it is one name", () => {
+  const got = read(listed(["a file\nwith a break.txt", "b.txt"]), "/work");
+  assert.equal(got.cut, false);
+  assert.deepEqual([...got.paths], ["a file\nwith a break.txt", "b.txt"]);
 });
 
 test("a query finds a file in a list that is not the whole project", () => {

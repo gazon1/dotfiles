@@ -26,22 +26,26 @@ export function parse(text) {
 }
 
 // What the listing program said (ops.js): the repository's top folder and the folder asked,
-// under it, then a file a line, sorted, then an empty line. `cwd` is the folder asked. Gives
-// { root, repo, paths, cut }: `root` is the folder the paths are under, spelled as `cwd` is
-// where it can be (git names the folder behind a link); `cut`: there are more files than the
-// `most` listed.
+// under it, then the files, sorted, each ended by a byte of its own -- a name may hold a line
+// break -- then an empty line. `cwd` is the folder asked. Gives { root, repo, paths, cut }:
+// `root` is the folder the paths are under, spelled as `cwd` is where it can be (git names the
+// folder behind a link); `cut`: there are more files than the `most` listed.
 export function read(out, cwd, most = MOST) {
   const first = out.indexOf("\n"), second = first < 0 ? -1 : out.indexOf("\n", first + 1);
   if (second < 0) return { root: cwd, repo: false, paths: [], cut: false };
   const top = out.slice(0, first), under = out.slice(first + 1, second).replace(/\/+$/, "");
   const root = !top || !under ? cwd : cwd.endsWith(`/${under}`) ? cwd.slice(0, -under.length - 1) : top;
   let body = out.slice(second + 1), cut = false;
-  // Without the empty line at its end it was cut short: the last line may be half a name.
-  if (!out.endsWith("\n\n")) { body = body.slice(0, body.lastIndexOf("\n") + 1); cut = true; }
-  // Every line begins with "./": split there, in one step. (A pattern over a text this long,
-  // or a step a line, takes the engine tens of milliseconds.)
-  while (body.endsWith("\n")) body = body.slice(0, -1);
-  const paths = body ? (body.startsWith("./") ? body.slice(2) : body).split("\n./") : [];
+  // The empty line at its end tells a whole answer from one cut short: without it, the last
+  // name may be half a name.
+  if (body.endsWith("\0\n")) body = body.slice(0, -2);
+  else if (body === "\n") body = "";
+  else { body = body.slice(0, body.lastIndexOf("\0") + 1); cut = true; }
+  const paths = body ? body.split("\0") : [];
+  if (paths.at(-1) === "") paths.pop();
+  // Every name begins with "./": it is taken off, in one step over the whole list. (A pattern
+  // over a text this long, or a step a name, takes the engine tens of milliseconds.)
+  for (let i = 0; i < paths.length; i++) if (paths[i].startsWith("./")) paths[i] = paths[i].slice(2);
   if (paths.length > most) { paths.length = most; cut = true; }
   return { root, repo: Boolean(top), paths, cut };
 }

@@ -20,7 +20,8 @@
 # A file that is a link to another file is written through the link: the link stays a link and
 # the file it points at is the one that is written. The mode, the owner and the extended
 # attributes of that file (the capabilities of a program, for one) are kept; its time is the
-# time of the save. What
+# time of the save. Those attributes are put on the file after its text is written: writing the
+# text first would take the setuid bit and the capabilities away. What
 # pointed at it (a hard link) does not follow it to the new file: after the write the new file
 # is a file of its own, and the other name still points at the old one.
 #
@@ -79,6 +80,9 @@ resolve() {
 # The number of a file: what ends up under a name must be the file that was moved.
 num() { i=$(ls -di -- "$1" 2>/dev/null); i=${i%% *}; printf %s "$i"; }
 
+# The mode and the owner of a file: what takes the place of a file must have what it had.
+own() { stat -c '%a %u %g' -- "$1" 2>/dev/null; }
+
 # The folder of a save: ours, of this account, a folder of its own, and not a link, so that
 # what is in it is only ever read by us. The name of it is one nobody else can guess.
 side_ours() {
@@ -113,10 +117,20 @@ out_of_folder() {
   while [ "$n" -lt 100 ]; do
     if [ ! -e "$out" ] && [ ! -L "$out" ]; then
       ino=$(num "$src")
-      if mv -n -- "$src" "$out" 2>/dev/null && [ ! -e "$src" ] && [ ! -L "$src" ] && [ "$(num "$out")" = "$ino" ]; then
+      # The name is a name, not a folder: 'mv -T' does not put the file inside a folder that
+      # takes the name, and 'mv -n' does not overwrite one that is taken.
+      if mv -T -n -- "$src" "$out" 2>/dev/null && [ ! -e "$src" ] && [ ! -L "$src" ] && [ "$(num "$out")" = "$ino" ]; then
         cleanup
         echo "The file is now at $out" >&2
         exit 19
+      fi
+      # The file went inside the folder that took the name after all: it is looked for there,
+      # and comes out of it under a name of its own.
+      if [ ! -e "$src" ] && [ ! -L "$src" ] && [ -d "$out" ]; then
+        for f in "$out"/*; do
+          [ -e "$f" ] || continue
+          if [ "$(num "$f")" = "$ino" ]; then src=$f; break; fi
+        done
       fi
     fi
     n=$((n + 1))
@@ -207,21 +221,31 @@ part|done)
   if [ -e "$side/orig" ]; then
     # It was there when it was read: it must be the same now, byte for byte.
     if [ -d "$dst" ]; then cleanup; exit 17; fi
+    if ! cmp -s -- "$dst" "$side/orig"; then cleanup; exit 17; fi
+    # The text is the same as what is there: nothing to write, and the file keeps its time.
+    if cmp -s -- "$side/orig" "$side/new"; then cleanup; exit 0; fi
+    # The text of the save is written in a file of our own, and only then are the attributes
+    # of the file put on it: writing the text first would take the setuid bit and the
+    # capabilities of the file away, and the file would be saved without what it had.
+    cat -- "$side/new" > "$side/stage" || { cleanup; exit 1; }
     # The copy that takes the place of the file keeps what the file had: its mode, its owner
     # and its extended attributes (the capabilities of a program, for one). When
     # they cannot be kept, the save is not made: the file stays as it is, with what it had.
-    if ! cp --preserve=all -- "$dst" "$side/stage" 2>/dev/null; then
+    if ! cp --attributes-only --preserve=mode,ownership,xattr -- "$dst" "$side/stage" 2>/dev/null; then
       cleanup
       echo "The mode, the owner and the attributes of the file could not be kept" >&2
       exit 1
     fi
-    cmp -s -- "$side/stage" "$side/orig" || { rm -f -- "$side/stage"; exit 17; }
-    # The text is the same as what is there: nothing to write, and the file keeps its time.
-    if cmp -s -- "$side/stage" "$side/new"; then cleanup; exit 0; fi
-    cat -- "$side/new" > "$side/stage" || { cleanup; exit 1; }
+    # And they must be there: a file that lost them does not take the place of one that has
+    # them.
+    if [ "$(own "$dst")" != "$(own "$side/stage")" ]; then
+      cleanup
+      echo "The mode, the owner and the attributes of the file could not be kept" >&2
+      exit 1
+    fi
     # The file must still be what it was: a change that landed while the text was written
     # would be lost by the rename, so it is looked for again, right before it.
-    if ! cmp -s -- "$dst" "$side/orig"; then rm -f -- "$side/stage"; exit 17; fi
+    if ! cmp -s -- "$dst" "$side/orig"; then cleanup; exit 17; fi
     # The name must be the file's own: a folder that took it would take the file inside it.
     if [ -d "$dst" ]; then cleanup; exit 17; fi
     # The copy takes the name of the file in one step: it is in the folder of the file, so the

@@ -507,3 +507,87 @@ test("a file whose name has spaces and a line break in it is moved and copied", 
   assert.equal(read(join(dir, "b copy.txt")), "hello");
   assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
 });
+
+// Another disk: a move to it cannot be a link, and it makes a copy of the file, with a number
+// of its own. The tests of it need two disks: /tmp and /dev/shm are two on this machine.
+const diskOf = (dir) => statSync(dir).dev;
+const otherDisk = () => {
+  const one = "/dev/shm";
+  if (!existsSync(one)) return null;
+  return diskOf(one) !== diskOf("/tmp") ? one : null;
+};
+
+test("a file moved to another disk is moved whole", async () => {
+  const disk = otherDisk();
+  if (!disk) return; // this machine has one disk only
+  const from = join(disk, `herdr-xdev-${process.pid}`);
+  const to = scratch("explorer");
+  mkdirSync(from, { recursive: true });
+  write(join(from, "a.txt"), "SOURCE");
+  await moved(to, "b.txt", "c.txt");
+  const script = ran.at(-1)[1];
+  // The move is a copy on another disk: the file is whole, and it is where it was to go.
+  const done = sh(script, [join(from, "a.txt"), join(to, "b.txt")]);
+  assert.equal(done.code, 0, done.stderr);
+  assert.equal(read(join(to, "b.txt")), "SOURCE");
+  assert.equal(existsSync(join(from, "a.txt")), false);
+  assert.deepEqual(readdirSync(to).filter(n => n.startsWith(".herdr-move-")), []);
+});
+
+test("a move to another disk that is refused puts the file back where it came from", async () => {
+  const disk = otherDisk();
+  if (!disk) return; // this machine has one disk only
+  const from = join(disk, `herdr-xdev-${process.pid}`);
+  const to = scratch("explorer");
+  mkdirSync(from, { recursive: true });
+  const src = join(from, "a.txt");
+  write(src, "SOURCE");
+  await moved(to, "b.txt", "c.txt");
+  const script = ran.at(-1)[1];
+  // Another program takes the name the file is to go to, in between: the file goes back where it
+  // came from, and nothing of the move is left behind. The file is a copy on another disk now,
+  // and a copy has a number of its own: the move must know that it is still its own file.
+  const tools = scratch("fake");
+  fake(tools, "mv", [
+    "#!/bin/sh",
+    'for a in "$@"; do last=$a; done',
+    `if [ "$last" = "${join(to, "b.txt")}" ]; then printf OTHER > "$last"; fi`,
+    'exec /bin/mv "$@"',
+  ]);
+  const done = sh(script, [src, join(to, "b.txt")], { env: { ...process.env, PATH: `${tools}:${process.env.PATH}` } });
+  assert.notEqual(done.code, 0, "the move is refused");
+  assert.equal(read(src), "SOURCE", "the file is back where it came from");
+  assert.equal(read(join(to, "b.txt")), "OTHER", "the file that was there is not overwritten");
+  assert.deepEqual(readdirSync(to).filter(n => n.startsWith(".herdr-move-")), [], "nothing of the move is left behind");
+});
+
+test("a folder that takes the name on another disk does not swallow the file", async () => {
+  const disk = otherDisk();
+  if (!disk) return; // this machine has one disk only
+  const from = join(disk, `herdr-xdev-${process.pid}`);
+  const to = scratch("explorer");
+  mkdirSync(from, { recursive: true });
+  const src = join(from, "a.txt");
+  write(src, "SOURCE");
+  await moved(to, "b.txt", "c.txt");
+  const script = ran.at(-1)[1];
+  // A folder takes the name the file is to go to, and the name it came from, in between: the
+  // file cannot go back where it came from, and it is not left inside the folder that took its
+  // name. It is left where it is, and where it is, is said.
+  const tools = scratch("fake");
+  fake(tools, "mv", [
+    "#!/bin/sh",
+    'for a in "$@"; do last=$a; done',
+    `if [ "$last" = "${join(to, "b.txt")}" ] || [ "$last" = "${src}" ]; then mkdir -p "$last"; fi`,
+    'exec /bin/mv "$@"',
+  ]);
+  const done = sh(script, [src, join(to, "b.txt")], { env: { ...process.env, PATH: `${tools}:${process.env.PATH}` } });
+  assert.equal(done.code, 19, done.stderr);
+  assert.match(done.stderr, /now at/, "the move says where the file is");
+  // The folder that took the name holds nothing of ours.
+  assert.deepEqual(readdirSync(join(to, "b.txt")), []);
+  // And the file is where the move says it is.
+  const where = done.stderr.match(/now at (.+)/)?.[1]?.trim();
+  assert.ok(where, "the move says where the file is");
+  assert.equal(read(where), "SOURCE");
+});

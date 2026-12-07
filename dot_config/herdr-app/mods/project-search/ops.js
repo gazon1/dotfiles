@@ -48,21 +48,27 @@ export function take(panel) {
 // most $1 of them, and the summary, which ends a whole answer. The other records were most of
 // an answer, and moving them into the mod took time. Then at most $2 bytes. Taking no more
 // ends ripgrep: it has nowhere to write. 127: there is no ripgrep.
-// While it runs, its shell's number and ripgrep's own answer are in a folder of its own: it is
-// made with mktemp, so that it is ours alone, nobody else can put a file in it, and its name
-// is not one that can be guessed. The folder is named after $3, the search's token, so that
-// stop() finds the search that is to be ended, and nothing else. The awk program is $4. The
-// rest of the arguments are ripgrep's own (search.js): a query or a filter is never part of
-// this text.
+// While it runs, the number of the group the search runs in and ripgrep's own answer are in a
+// folder of its own: it is made with mktemp, so that it is ours alone, nobody else can put a
+// file in it, and its name is not one that can be guessed. The folder is named after $3, the
+// search's token, so that stop() finds the search that is to be ended, and nothing else. The awk
+// program is $4. The rest of the arguments are ripgrep's own (search.js): a query or a filter is
+// never part of this text.
+// The search runs in a group of its own (setsid): ripgrep is not a child of the shell that
+// starts it, and stopping the shell would leave it reading files. The group is ended as a
+// whole, so that nothing of the search is left reading a disk that is not wanted any more.
 // ripgrep's own answer is kept too: what it said about the files it could not read is not to be
 // lost, and a search that failed is not to look like one that found nothing. 1: it found
 // nothing, 141: it was cut short (it had nowhere to write). Any other number: it failed.
-const FIND = `umask 077; command -v rg >/dev/null 2>&1 || exit 127; n=$1; c=$2; t=$3; p=$4; shift 4; d=$(mktemp -d "\${TMPDIR:-/tmp}/herdr-project-search.$t.XXXXXX") || exit 1; f=$d/pid; s=$d/status; echo $$ > "$f"; { rg "$@"; echo $? > "$s"; } | LC_ALL=C awk -v n="$n" "$p" | head -c "$c"; code=$(cat "$s" 2>/dev/null); rm -rf -- "$d"; case "$code" in ""|0|1|141) exit 0;; *) exit "$code";; esac`;
+const FIND = `umask 077; command -v rg >/dev/null 2>&1 || exit 127; n=$1; c=$2; t=$3; p=$4; shift 4; d=$(mktemp -d "\${TMPDIR:-/tmp}/herdr-project-search.$t.XXXXXX") || exit 1; f=$d/pid; s=$d/status; setsid --wait sh -c 'pid=$1; s=$2; n=$3; p=$4; c=$5; shift 5; echo $$ > "$pid"; { rg "$@"; echo $? > "$s"; } | LC_ALL=C awk -v n="$n" "$p" | head -c "$c"' sh "$f" "$s" "$n" "$p" "$c" "$@" & child=$!; wait "$child"; code=$(cat "$s" 2>/dev/null); rm -rf -- "$d"; case "$code" in ""|0|1|141) exit 0;; *) exit "$code";; esac`;
 const KEEP = 'index($0, "{\\"type\\":\\"match\\"") == 1 { if (++k > n) exit; print; next } index($0, "\\"type\\":\\"summary\\"") { print }';
-// Ends the search whose token is $1: ripgrep and the rest of its pipeline, its shell's
-// children. Only a folder of our own is looked at: a search already over has none, and nothing
-// happens. What is in it goes with it: nothing of another account is ever touched.
-const STOP = `t=$1; for d in "\${TMPDIR:-/tmp}"/herdr-project-search."$t".*; do [ -d "$d" ] && [ ! -L "$d" ] || continue; [ "$(ls -dn "$d" | cut -d " " -f 3)" = "$(id -u)" ] || continue; p=$(cat "$d/pid" 2>/dev/null); rm -rf -- "$d"; [ -n "$p" ] && pkill -TERM -P "$p"; done; exit 0`;
+// Ends the search whose token is $1: the whole group it runs in -- ripgrep, the awk and the
+// head, and whatever they started. The group is ended, not only the shell that started it:
+// ripgrep is not a child of that shell, and would go on reading files. A short while is given
+// to end in peace, and then the group is killed. Only a folder of our own is looked at: a
+// search already over has none, and nothing happens. What is in it goes with it: nothing of
+// another account is ever touched.
+const STOP = `t=$1; for d in "\${TMPDIR:-/tmp}"/herdr-project-search."$t".*; do [ -d "$d" ] && [ ! -L "$d" ] || continue; [ "$(ls -dn "$d" | cut -d " " -f 3)" = "$(id -u)" ] || continue; p=$(cat "$d/pid" 2>/dev/null); if [ -n "$p" ]; then kill -TERM -"$p" 2>/dev/null; i=0; while [ $i -lt 50 ] && kill -0 -"$p" 2>/dev/null; do sleep 0.02; i=$((i + 1)); done; kill -KILL -"$p" 2>/dev/null; fi; rm -rf -- "$d"; done; exit 0`;
 
 // A token naming one search, for stop(): letters and digits only. It is a name, and not a
 // lock: the files of the search are made by mktemp, and only ours are looked at.
