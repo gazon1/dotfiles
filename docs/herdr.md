@@ -27,6 +27,7 @@ What is in the tree:
 | `dot_config/herdr-app/mods/file-editor/` | this repository: our own file editor |
 | `dot_config/herdr-app/mods/git-panel-gpt/` | this repository: the Git panel |
 | `dot_config/herdr-app/mods/my-agents/` | this repository: the Agents sidebar list |
+| `dot_config/herdr-app/mods/usage/` | this repository: the Usage block of the sidebar |
 | `dot_config/herdr-app/mods/github-tabs/` | this repository: the tab bar of the GitHub/ChatGPT review |
 | `dot_config/herdr-app/mods/editor-links/` | this repository: opens a path in that editor |
 | `dot_config/herdr-app/mods/pkg/` | this repository: herdr-pkg, the package manager |
@@ -120,12 +121,43 @@ Nothing of the app's own went with it. The app brings its own `changes` panel - 
 committed yet - and its own `main` layout still uses it; the panel that was removed here was the
 one this repository had taken over, and the only thing that used it was `main-edited.json`.
 
+## The Usage block
+
+`mods/usage` is the Usage block of the sidebar: the plan limits of the providers this setup
+uses. The presentation is Over9k's ([herunan/herdr-over9k](https://github.com/herunan/herdr-over9k),
+MIT, and its `LICENSE` is kept next to the mod): one row per provider with its limits, when its
+fullest limit resets and how much of it is used; a click opens every limit as a bar; the block's
+height follows what is shown, and a sidebar folded to its rail shows a cell per provider.
+
+How the numbers are kept current is this repository's own. The endpoint is asked once a minute,
+never twice at the same time, and never while the window is not shown; a block that was made while
+the window was hidden asks for its numbers as soon as it is shown. A request is given up on after
+ten seconds, headers and body together: that is the deadline of the wait, not a cancellation - the
+app has no `AbortController`, and its own transport gives a request up after thirty seconds - so
+the next poll waits for the running request instead of starting a second one beside it. A
+refresh that fails keeps the numbers that were there and marks them stale instead of emptying the
+block, and says why it failed; a number that is older than fifteen minutes is stale as well. The
+three states of a provider - a quota, an answer without a quota, and a failure to get an answer -
+are shown as three things. The key is read with a five second limit, and a shell that could not
+run is told from a shell that found no key. The block measures its own width, so that the sidebar
+folded to its rail is the state of the window and not a number read out of the layout file.
+
+What is read is not Over9k's. Claude, Codex and Gemini are not read at all - this setup has no
+account with them, and their readers would only be dead code. MiniMax is read from its
+documented token plan endpoint, with the plan key the app has in its environment
+(`MINIMAX_API_KEY`): the key is read at runtime, is never written in this repository, and never
+becomes an argument of a command. Command Code has no documented machine-readable source for
+its plan limits, so its row says `Unavailable`: the token usage of a request is not a quota, and
+the private endpoints of the CLI are not a source. What each value is and where it comes from is
+in [provider-contracts.md](provider-contracts.md).
+
 ## The layout
 
 `dot_config/herdr-app/layouts/my-layout.json` is the layout in use. What is in it:
 
 * the sidebar: spaces, the **Agents** list (`my-agents`, ours: it says the pull request of
-  every agent) and the footer;
+  every agent), the **Usage** block (`usage`, ours: the plan limits of MiniMax and Command
+  Code) and the footer;
 * the tab bar (`github-tabs`), which is where the pull requests of the GitHub/ChatGPT review get
   a tab each;
 * the panel stack `panel-body`, whose child IDs are kept as they were:
@@ -201,6 +233,7 @@ Three different things, none of which replaces the others:
        herdr-app check ~/.config/herdr-app/mods/project-search
        herdr-app check ~/.config/herdr-app/mods/go-to-file
        herdr-app check ~/.config/herdr-app/mods/file-editor
+       herdr-app check ~/.config/herdr-app/mods/usage
 
 3. **The window** - the smoke test no suite replaces: switch the layout, focus the terminal and
    the editor, search in a local and in a remote project, copy and move a file in the Explorer,

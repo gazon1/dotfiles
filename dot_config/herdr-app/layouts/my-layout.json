@@ -264,6 +264,16 @@
           }
         },
         {
+          "id": "usage",
+          "type": "block",
+          "content": {
+            "mod": "usage"
+          },
+          "size": {
+            "px": 60
+          }
+        },
+        {
           "id": "sidebar-footer",
           "type": "block",
           "content": {

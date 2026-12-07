@@ -47,13 +47,15 @@ by the same CLI starts with `sk-api-`.
 
 For this account, the running Herdr app process already receives `MINIMAX_API_KEY` in its
 environment. The key is inherited from the process environment, not read from `keys.json`,
-`settings.json`, layout JSON or Git. A future mod must read the variable at runtime, never copy
-it into a mod file, and require an app restart after the variable changes. The live process check
-also found that `exec()` and `hc exec` do not currently receive the key: they run through a
-`herdr-core` process whose environment lacks it. A credential handoff therefore remains
-unimplemented and unverified; it must not fall back to `keys.json`, settings or Git. The public
-docs do not specify key rotation or revocation timing, so those also remain unverified and must
-not be guessed from the prefix.
+`settings.json`, layout JSON or Git. A mod must read the variable at runtime, never copy it into
+a mod file, and require an app restart after the variable changes.
+
+Checked on 2026-12-08 with the app of 0.1.20: a program the app starts with `exec()` does get
+the key - the shell the mod runs reads the same value the app has. The mod therefore reads the
+variable in a shell and never passes the key as an argument of a command. `hc exec` was not
+checked for this and is not used. The handoff must not fall back to `keys.json`, settings or
+Git. The public docs do not specify key rotation or revocation timing, so those also remain
+unverified and must not be guessed from the prefix.
 
 `mmx quota show --output json` 1.0.31 also returns this response, but it needs its own login or
 a key passed on its command line. Its JSON flag is not documented as a stable quota contract.
@@ -100,11 +102,21 @@ it. Do not convert a missing percentage into `0` or `100`.
 
 | State | Evidence | Required result |
 | --- | --- | --- |
-| Missing or invalid key | HTTP 200 with `base_resp.status_code: 1004` | Authentication error |
+| Missing or invalid key | HTTP 200 with `base_resp.status_code: 1004`, or HTTP 401/403 | Authentication error |
 | Network failure | Request does not complete | Network unavailable |
-| Malformed JSON or missing `model_remains` | Response shape does not match | Malformed response |
+| Request that takes too long | No headers, or no body, within 10 seconds | Timed out |
+| Malformed JSON, missing `base_resp`, or a `status_code` that is not a number | Response shape does not match | Malformed response |
+| Missing `model_remains` | Response shape does not match | Malformed response |
+| HTTP 429 | The provider throttles the request | Rate limited |
+| HTTP 5xx | The provider is down | Provider error |
 | Successful response with no `general` row | No usable quota bucket | Quota unavailable |
 | Row with missing percentage or reset time | No usable value for that window | That window unavailable |
+
+The three results are told apart, because they are not the same thing: `unavailable` is an
+answer that carries no quota, `error` is an answer that never arrived, and `ok` is a quota.
+An error is never shown as a quota of zero. The status codes of HTTP that are not documented
+for this endpoint (429, 5xx) are read as the plain transport failures they are; no MiniMax
+quota is inferred from them.
 
 No documented response identifies an unsupported plan. A valid response without a usable
 `general` window must therefore render as quota unavailable, not as a guessed plan error.
@@ -112,8 +124,18 @@ No documented response identifies an unsupported plan. A valid response without 
 The endpoint returned HTTP `200` even for the authentication error; callers must check
 `base_resp.status_code`. No public rate limit for this quota endpoint was found, and plan request
 rate limits are documented as separate from quota. Refresh on open and on a slow timer; do not
-poll faster than once per minute, and coalesce overlapping requests. A `429` or a dynamic throttle
-has not been verified and must use the generic unavailable path until observed.
+poll faster than once per minute, and coalesce overlapping requests. A request is given up on
+after ten seconds - the headers and the body together, so that a server that sends its headers
+and then hangs is given up on as well; a request that is given up on is a timeout, and not a
+network failure. The runtime has no `AbortController`, so a request that hangs cannot be
+cancelled: the next poll waits for the request that is running instead of starting a second one
+beside it. A window that is not shown is not read at all; a block that was made while it was
+hidden asks for its numbers when it is shown.
+
+A refresh that fails does not throw away the numbers of the last answer that worked: they stay
+on screen, marked as stale, with the reason of the failure beside them. A number that is older
+than fifteen minutes is shown as stale as well. Fifteen minutes is a policy of the view, not a
+promise of the provider: the endpoint says nothing about how long its answer stays true.
 
 Fixtures:
 
@@ -257,6 +279,27 @@ CLI prompt or `/session-file` output does not count as one.
 | Command Code focused-agent timeline | No; no session id mapping |
 | MiniMax timeline | No; on-disk format is undocumented |
 | Live elapsed time or output tokens for either provider | No; render unavailable |
+
+## What reads this
+
+The Usage block of the sidebar (`dot_config/herdr-app/mods/usage`) reads this and nothing else.
+`providers.js` turns a MiniMax answer into the two windows of the plan, and Command Code is
+unavailable by the contract above; there is no other provider in it. The key is read from the
+environment of the app, as described here. Every provider answers with the same result -
+`{ provider, status, reason, updatedAt, limits }` - and `status` is one of `ok`,
+`unavailable` or `error`, as the table above says. The view keeps the numbers of the last
+answer that worked when a refresh fails, and marks them as stale. There is no `plan` field:
+no supported source names the plan, so there is nothing to show.
+
+The ten seconds of the table above are the deadline of the mod waiting for an answer, not a
+cancellation of the request: the app's `fetch` has no `AbortSignal`, and its own transport
+gives a request up after thirty seconds. A request that is given up on stays running until it
+ends by itself, and the next poll waits for that request instead of starting a second one
+beside it.
+
+The reset time of a window is compared with the moment the answer arrived, not with the moment
+the request was sent: a window that ended while the answer was on its way is over and is not
+shown.
 
 ## References
 
