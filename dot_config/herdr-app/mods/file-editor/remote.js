@@ -125,12 +125,13 @@ export async function write(path, on, text, expected) {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const seen = await run(on, "look", path, id);
   if (seen.code !== 0) throw new Error(seen.stderr.trim() || "The file can't be read");
-  // The first line is the folder the save works in; it is made for this save alone, and its
-  // name is one nobody else can guess.
-  const first = seen.stdout.indexOf("\n");
+  // The answer is cut into pieces by a byte of its own: the folder the save works in is made
+  // for this save alone, its name is one nobody else can guess, and a name may hold a line
+  // break -- so it is not sent as a line of text.
+  const first = seen.stdout.indexOf("\0");
   const side = first < 0 ? "" : seen.stdout.slice(0, first);
   const rest = first < 0 ? "" : seen.stdout.slice(first + 1);
-  const br = rest.indexOf("\n");
+  const br = rest.indexOf("\0");
   const head = (br < 0 ? rest : rest.slice(0, br)).trim();
   const body = br < 0 ? "" : rest.slice(br + 1);
   // What the save found: the file, or no file. The path of the file that is written is kept

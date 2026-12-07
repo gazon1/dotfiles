@@ -62,19 +62,38 @@
 # Nothing this script makes is for another account to read.
 umask 077
 
-# The file a link points at: a link is never written over, the file it points at is.
+# The folder of a path and the name in it. They are not taken with a command substitution: a
+# name may end with a line break, and a command substitution would take it off.
+dirpart() {
+  case $1 in
+    */*) pdir=${1%/*}; [ -n "$pdir" ] || pdir=/ ;;
+    *) pdir=. ;;
+  esac
+}
+basepart() {
+  case $1 in
+    */*) pbase=${1##*/} ;;
+    *) pbase=$1 ;;
+  esac
+}
+
+# The file a link points at: a link is never written over, the file it points at is. The path
+# is left in 'resolved', whole: a name may end with a line break, and that is kept.
 resolve() {
   p=$1
   n=0
   while [ -L "$p" ] && [ "$n" -lt 40 ]; do
-    t=$(readlink "$p") || return 1
+    # The dot at the end keeps the line breaks the name ends with.
+    t=$(readlink -n "$p" 2>/dev/null; printf .)
+    t=${t%?}
+    [ -n "$t" ] || return 1
     case $t in
       /*) p=$t ;;
-      *) p=$(dirname "$p")/$t ;;
+      *) dirpart "$p"; p=$pdir/$t ;;
     esac
     n=$((n + 1))
   done
-  printf %s "$p"
+  resolved=$p
 }
 
 # The number of a file: what ends up under a name must be the file that was moved.
@@ -91,7 +110,9 @@ side_ours() {
     *) return 1 ;;
   esac
   [ -d "$side" ] && [ ! -L "$side" ] || return 1
-  [ "$(ls -dn "$side" | cut -d " " -f 3)" = "$(id -u)" ] || return 1
+  # The owner of the folder: a name may hold a line break, and the listing of a folder is
+  # then in two lines, so the owner is asked for, not read out of a listing.
+  [ "$(stat -c '%u' -- "$side" 2>/dev/null)" = "$(id -u)" ] || return 1
 }
 
 # Everything this save made is in its folder: it goes when the save ends, however it ends.
@@ -110,8 +131,8 @@ cleanup() {
 out_of_folder() {
   src=$dst/stage
   [ -e "$src" ] || src=$side/stage
-  dir=$(dirname -- "$dst")
-  base=$(basename -- "$dst").saved
+  dirpart "$dst"; dir=$pdir
+  basepart "$dst"; base=$pbase.saved
   out=$dir/$base
   n=0
   while [ "$n" -lt 100 ]; do
@@ -145,21 +166,22 @@ out_of_folder() {
 case "$1" in
 look)
   dst=$2
-  if [ -L "$dst" ]; then dst=$(resolve "$dst") || exit 1; fi
-  d=$(dirname "$dst")
+  if [ -L "$dst" ]; then resolve "$dst" || exit 1; dst=$resolved; fi
+  dirpart "$dst"; d=$pdir
   side=$(mktemp -d "$d/.herdr-save-XXXXXX") || exit 1
   trap 'cleanup; exit 130' INT TERM HUP
-  printf '%s\n' "$side"
   if [ -e "$dst" ]; then
     cat -- "$dst" > "$side/orig" || { cleanup; exit 1; }
     # The file that is written is kept in the folder of the save: when the file is a link, it
     # is the file the link points at, and it is the same whatever the name holds. A name can
     # hold anything, so it is not sent as a line of text.
     printf %s "$dst" > "$side/target" || { cleanup; exit 1; }
-    printf 'present\n'
+    # The answer is cut into pieces by a byte of its own: a name may hold a line break, and a
+    # line of text cannot hold a name.
+    printf '%s\0present\0' "$side"
     cat -- "$side/orig"
   else
-    printf 'absent\n'
+    printf '%s\0absent\0' "$side"
   fi ;;
 part|done)
   dst=$2
@@ -171,11 +193,12 @@ part|done)
   # somewhere else.
   if [ -e "$side/target" ]; then
     t=$(cat -- "$side/target"; printf .)
-    dst=${t%.}
+    dst=${t%?}
   elif [ -L "$dst" ]; then
-    dst=$(resolve "$dst") || exit 1
+    resolve "$dst" || exit 1
+    dst=$resolved
   fi
-  d=$(dirname "$dst")
+  dirpart "$dst"; d=$pdir
   # And it is in the folder of the file that is written: it is this save's folder.
   case $side in "$d"/.herdr-save-*) ;; *) exit 1 ;; esac
   trap 'cleanup; exit 130' INT TERM HUP
@@ -199,14 +222,16 @@ part|done)
   chmod 700 "$lockdir" 2>/dev/null
   # The folder is ours: one of another account, or a link in place of it, is not used.
   [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || exit 1
-  [ "$(ls -dn "$lockdir" | cut -d " " -f 3)" = "$(id -u)" ] || exit 1
+  [ "$(stat -c '%u' -- "$lockdir" 2>/dev/null)" = "$(id -u)" ] || exit 1
   # The lock is named after the file, not after the way it was spelled: the folder it is in is
   # put in one shape (a '..' in it, a link in the way), and the name of the file is added to it.
   # Two spellings of one file take one lock, and cannot both write.
   case $d in /*) ;; *) d=./$d ;; esac
-  real=$(cd -P "$d" 2>/dev/null && pwd -P) || real=""
+  real=$(cd -P "$d" 2>/dev/null && printf %s "$PWD"; printf .)
+  real=${real%?}
   [ -n "$real" ] || real=$d
-  lock=$lockdir/herdr-$(printf %s "$real/$(basename -- "$dst")" | cksum | cut -d " " -f 1).lock
+  basepart "$dst"
+  lock=$lockdir/herdr-$(printf %s "$real/$pbase" | cksum | cut -d " " -f 1).lock
   # The lock is ours: a link in place of it is never opened, and never written through.
   if [ -L "$lock" ] || [ -L "$lock.d" ]; then exit 1; fi
   # The lock is a file that flock holds: the kernel lets it go when the save is cut off. There
@@ -267,8 +292,10 @@ part|done)
   exit 0 ;;
 drop)
   dst=$2
-  if [ -L "$dst" ]; then dst=$(resolve "$dst") || dst=$2; fi
-  d=$(dirname "$dst")
+  if [ -L "$dst" ]; then
+    if resolve "$dst"; then dst=$resolved; else dst=$2; fi
+  fi
+  dirpart "$dst"; d=$pdir
   side=$4
   if [ -n "$side" ]; then
     side_ours || exit 0

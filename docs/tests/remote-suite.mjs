@@ -199,6 +199,31 @@ describe(title, () => {
     assert.deepEqual(leftovers(dir), []);
   });
 
+  it("a file in a folder whose name ends with a line break is written", async () => {
+    const dir = scratch("remote");
+    // The name of the folder ends with a line break: the folder of the save is made beside the
+    // file, and it has to be made in that folder, and not in another one.
+    const sub = join(dir, "a folder with a break at the end\n");
+    mkdirSync(sub);
+    const file = join(sub, "a.txt");
+    write_(file, "old");
+    await write(file, null, "new", "old");
+    assert.equal(read(file), "new");
+    assert.deepEqual(leftovers(dir), []);
+    assert.deepEqual(leftovers(sub), []);
+  });
+
+  it("a link that points at a name with a line break in it is written through", async () => {
+    const dir = scratch("remote");
+    const target = join(dir, "a file with a break\nin its name.txt");
+    write_(target, "old");
+    const link = join(dir, "a link.txt");
+    symlinkSync(target, link);
+    await write(link, null, "new", "old");
+    assert.equal(read(target), "new");
+    assert.ok(lstatSync(link).isSymbolicLink(), "the link is still a link");
+  });
+
   it("a save that is cut off leaves nothing of itself beside the file", async () => {
     const dir = scratch("remote");
     const file = join(dir, "a.txt");
@@ -210,7 +235,7 @@ describe(title, () => {
     chmodSync(join(fake, "cp"), 0o755);
     const seen = sh(SCRIPT, ["look", file, id]);
     assert.equal(seen.code, 0);
-    const side = seen.stdout.slice(0, seen.stdout.indexOf("\n"));
+    const side = seen.stdout.slice(0, seen.stdout.indexOf("\0"));
     assert.equal(sh(SCRIPT, ["part", file, id, side, "new", "1"]).code, 0);
     const child = spawn("sh", ["-c", SCRIPT, "sh", "done", file, id, side, "new", "0"], {
       env: { ...process.env, PATH: `${fake}:${process.env.PATH}` },
@@ -330,7 +355,7 @@ describe(title, () => {
   // A machine that has no flock: the lock cannot be taken, and the save is not made.
   const noFlock = () => {
     const fake = scratch("noflock");
-    for (const tool of ["rm", "cat", "cp", "cmp", "mv", "ln", "mkdir", "chmod", "ls", "cut", "id", "cksum", "find", "sleep", "readlink", "sh", "rmdir", "mktemp", "dirname", "basename"]) {
+    for (const tool of ["rm", "cat", "cp", "cmp", "mv", "ln", "mkdir", "chmod", "ls", "cut", "id", "cksum", "find", "sleep", "readlink", "sh", "rmdir", "mktemp", "dirname", "basename", "stat"]) {
       const where = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
       symlinkSync(where, join(fake, tool));
     }
@@ -555,7 +580,7 @@ describe(title, () => {
     const id = "guessable";
     const seen = sh(SCRIPT, ["look", file, id]);
     assert.equal(seen.code, 0);
-    const side = seen.stdout.slice(0, seen.stdout.indexOf("\n"));
+    const side = seen.stdout.slice(0, seen.stdout.indexOf("\0"));
     // The folder of the save is ours alone, and what is in it is for nobody else to read.
     assert.equal(statSync(side).mode & 0o777, 0o700);
     assert.equal(statSync(join(side, "orig")).mode & 0o777, 0o600);
@@ -576,7 +601,7 @@ describe(title, () => {
     write_(file, "old");
     const id = "linked";
     const seen = sh(SCRIPT, ["look", file, id]);
-    const side = seen.stdout.slice(0, seen.stdout.indexOf("\n"));
+    const side = seen.stdout.slice(0, seen.stdout.indexOf("\0"));
     // Somebody put a link where the text of the save goes: it is not written through, and the
     // save is not made.
     const victim = join(dir, "victim.txt");
