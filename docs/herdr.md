@@ -31,7 +31,7 @@ What is in the tree:
 | `dot_config/herdr-app/mods/editor-links/` | this repository: opens a path in that editor |
 | `dot_config/herdr-app/mods/pkg/` | this repository: herdr-pkg, the package manager |
 | `dot_config/herdr-app/mods/file-explorer/`, `project-search/`, `go-to-file/` | upstream packages, with local changes (below) |
-| `dot_config/herdr-app/mods/github/`, `git-panel/`, `git-diff/` | mods the app ships, tracked here so that a fresh home gets them. `my-layout` uses none of them |
+| `dot_config/herdr-app/mods/github/`, `git-diff/` | upstream mods, tracked here so that a fresh home gets them. `my-layout` uses none of them |
 
 The rest of the mods the app ships (`files`, `changes`, `agents`, `sheet-*`, `pane`, `tabs`, `prompt`, ...) are not tracked at all: the app puts them in the home itself, and a fresh home gets them from the app, not from chezmoi.
 
@@ -91,6 +91,34 @@ The license of the upstream code is kept: `mods/file-explorer/`, `mods/project-s
 icons of the Explorer carry the license of the Material Icon Theme (`mods/file-explorer/icons/LICENSE`).
 A package-scoped install does not copy the license of the repository root into the package, so
 these files are tracked here and must not be dropped.
+
+## The Git panel
+
+`mods/git-panel-gpt` is the Git UI of this setup: the repository of the focused pane, its
+history, its branches, remotes, tags, stashes and worktrees, what is not committed yet, the pull
+requests of the repository with their checks and their runs, and the review of a pull request by
+ChatGPT in the browser that is already open. Every write goes through `mods/git-panel-gpt/ops.js`,
+which checks the checkout, the branch and the refs the action was based on before it runs
+anything, and the diff of a file is shown by our own `mods/git-diff`.
+
+The upstream Git Client ([dougcunha/herdr-mods](https://github.com/dougcunha/herdr-mods/tree/main/git-client-app),
+`mods/git-client`, read at commit `28fcdc9dd08bc4ff67ea22bbf55924c3af9da87c`) was evaluated as a
+replacement and **not adopted** (issue #16). It is good code, and it loads on this app:
+`herdr-app check` passes on 0.1.20. It was not adopted because it is about 2.3 times the size of
+our panel (467 KB against 205 KB of JS and JSON), and because it has none of what this setup shows
+around the repository - the pull requests, the checks and the runs, and the ChatGPT review. Its AI
+and its conflict-agent paths are Claude Code and Codex. Adopting it would have meant extracting
+the GitHub and ChatGPT workflow into a mod of its own first (#17) and keeping two Git clients in
+step for the result, so the default of the decision - do not migrate - held.
+
+`mods/git-panel` was a second copy of the panel without the ChatGPT part: everything it can do,
+`mods/git-panel-gpt` can do too. It was removed (#16), and `layouts/main-edited.json` - the app's
+main layout with the Git panel in it - uses `git-panel-gpt` as well, so there is one Git client
+in this tree and one in the layout.
+
+Nothing of the app's own went with it. The app brings its own `changes` panel - what is not
+committed yet - and its own `main` layout still uses it; the panel that was removed here was the
+one this repository had taken over, and the only thing that used it was `main-edited.json`.
 
 ## The layout
 

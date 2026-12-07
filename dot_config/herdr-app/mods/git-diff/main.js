@@ -49,7 +49,9 @@ const patchArgs = (range, context, path) => [...PATCH, `-U${context}`, ...range,
 // These scripts take data as arguments on the checkout's machine.
 const APPLY = 'patch=$1; shift; printf "%s" "$patch" | git -c apply.ignoreWhitespace=no apply --cached --whitespace=nowarn "$@" -';
 const READ_CONTEXT = `git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" 'NR >= first {print substr($0, 1, 8004)} NR == last {exit}'`;
-const INDEX_CHANGED = "git-panel.index-changed";
+// The panel that reads it: the Git panel of this setup, which refreshes itself at once when
+// the index moved. The name must be the one the panel reads.
+const INDEX_CHANGED = "git-panel-gpt.index-changed";
 const staging = new Set();
 // A request older than this was left by a window that closed before taking it.
 const FRESH = 10000;

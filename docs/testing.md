@@ -15,14 +15,14 @@ make their own temporary repositories and remove them again.
 
 One file at a time:
 
-    node --test dot_config/herdr-app/mods/git-panel/discard.test.mjs
+    node --test dot_config/herdr-app/mods/git-panel-gpt/discard.test.mjs
 
 ## The local checks
 
 `herdr-app check` loads a mod in Herdr's own engine and says what is wrong with it. It needs
 Herdr, so it stays on this machine. After `chezmoi apply`:
 
-    herdr-app check ~/.config/herdr-app/mods/git-panel
+    herdr-app check ~/.config/herdr-app/mods/git-panel-gpt
 
 The window itself is the smoke test no automated suite can replace: a click through the panel, a
 drag of a tab, a commit. `herdr-app shot` saves the frame, `herdr-app status` says what the
