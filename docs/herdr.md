@@ -1,0 +1,183 @@
+# Herdr in this repository
+
+How the Herdr app is installed from these dotfiles, which of its parts this repository owns,
+and how a change to them is checked. The tests themselves are in [testing.md](testing.md).
+
+The setup is for Linux. Nothing here is written for another system, and the mods keep no
+code for one.
+
+## Source of truth and deployment
+
+`dot_config/herdr-app` is the source tree; `~/.config/herdr-app` is where it is deployed. Chezmoi
+copies the tree into the home and nothing else:
+
+    chezmoi apply
+
+`chezmoi apply` is offline. It does not download, update or rewrite any upstream package, and
+the app does not fetch anything at startup. A change to the upstream packages is a deliberate
+step of its own (see below), never a side effect of applying the dotfiles.
+
+What is in the tree:
+
+| Path | Who owns it |
+| --- | --- |
+| `dot_config/herdr-app/layouts/` | this repository: the layouts, `my-layout.json` among them |
+| `dot_config/herdr-app/keys.json`, `settings.json`, `themes/` | this repository |
+| `dot_config/herdr-app/remote-save.sh` | this repository: the one remote-save protocol |
+| `dot_config/herdr-app/mods/file-editor/` | this repository: our own file editor |
+| `dot_config/herdr-app/mods/git-panel-gpt/` | this repository: the Git panel |
+| `dot_config/herdr-app/mods/my-agents/` | this repository: the Agents sidebar list |
+| `dot_config/herdr-app/mods/github-tabs/` | this repository: the tab bar of the GitHub/ChatGPT review |
+| `dot_config/herdr-app/mods/editor-links/` | this repository: opens a path in that editor |
+| `dot_config/herdr-app/mods/pkg/` | this repository: herdr-pkg, the package manager |
+| `dot_config/herdr-app/mods/file-explorer/`, `project-search/`, `go-to-file/` | upstream packages, with local changes (below) |
+| `dot_config/herdr-app/mods/github/`, `git-panel/`, `git-diff/` | mods the app ships, tracked here so that a fresh home gets them. `my-layout` uses none of them |
+
+The rest of the mods the app ships (`files`, `changes`, `agents`, `sheet-*`, `pane`, `tabs`, `prompt`, ...) are not tracked at all: the app puts them in the home itself, and a fresh home gets them from the app, not from chezmoi.
+
+What is *not* in the tree, because the app owns it and rewrites it: `frame/`, `icons/`, `view.json`,
+`shared.json`, `installed.json`, `window.json`, `windows.json`, `seen.json`, `telemetry/`,
+`update-notes*`, the `*.d.ts` type stubs and `AGENTS.md`. `.chezmoiignore` keeps them out of the
+deployment, along with the whole of `data/`, which is runtime state.
+
+One file under `data/` is tracked in Git anyway: `dot_config/herdr-app/data/pkg/packages.json`.
+It is the *source* metadata of herdr-pkg: which upstream commit each package is at, and which of
+its files were changed here. It is kept in Git so that the pins travel with the dotfiles, and it
+is never deployed: `.chezmoiignore` excludes `.config/herdr-app/data/`, so the running copy of it
+is the app's own runtime state, not the file from this repository.
+
+## The upstream packages
+
+Three packages are taken from [herdr-powertools](https://github.com/stefanoginella/herdr-powertools):
+
+* `file-explorer` - the file panel of the layout;
+* `project-search` - the search panel and the always-present helper that reveals it;
+* `go-to-file` - the popup that finds a file by name.
+
+They are installed and updated only through `dot_config/herdr-app/mods/pkg/pkg.py` (herdr-pkg),
+with `HERDR_APP_HOME` pointing at the source tree, so that what is managed is the tree and not the
+live home:
+
+    HERDR_APP_HOME="$PWD/dot_config/herdr-app" python3 dot_config/herdr-app/mods/pkg/pkg.py list
+    HERDR_APP_HOME="$PWD/dot_config/herdr-app" python3 dot_config/herdr-app/mods/pkg/pkg.py outdated
+    HERDR_APP_HOME="$PWD/dot_config/herdr-app" python3 dot_config/herdr-app/mods/pkg/pkg.py update file-explorer --dry-run
+    HERDR_APP_HOME="$PWD/dot_config/herdr-app" python3 dot_config/herdr-app/mods/pkg/pkg.py update file-explorer
+
+The same thing is in the app itself: the `Packages` mod (`alt-shift-p`) runs the same script
+against `~/.config/herdr-app`.
+
+The workflow is the same every time:
+
+1. `list` says what is installed, from where, and at which commit; `outdated` says what has a
+   newer upstream commit.
+2. `update --dry-run` shows the diff first. Read it, and read the `RECIPE.md` and the risk summary
+   of the package before it is installed: these mods are trusted code that runs with the user's
+   permissions.
+3. `update` fetches the upstream commit, writes the new files into a staging folder, checks the
+   result with `herdr-app check`, and only then puts it in place. A package that does not pass the
+   check leaves the files that were there before - the old version is never lost to a bad update.
+4. The local changes are merged in three ways: ours, theirs and the common base. A conflict is
+   written out and left to be resolved by hand; the update does not pretend it succeeded.
+5. The commit each package is at is written to `packages.json`, with the list of files changed
+   here. That file is the record of what is upstream and what is ours.
+
+The upstream `file-editor` is **not** installed: the editor in `mods/file-editor` is ours, and it
+implements the shared-state API the three tools above use. The upstream Git Panel and Git Diff are
+not part of this integration either - `mods/git-panel-gpt` is the Git UI, and it is the one the
+layout shows.
+
+The license of the upstream code is kept: `mods/file-explorer/`, `mods/project-search/` and
+`mods/go-to-file/` carry the Apache-2.0 `LICENSE` and the `NOTICE` of herdr-powertools, and the
+icons of the Explorer carry the license of the Material Icon Theme (`mods/file-explorer/icons/LICENSE`).
+A package-scoped install does not copy the license of the repository root into the package, so
+these files are tracked here and must not be dropped.
+
+## The layout
+
+`dot_config/herdr-app/layouts/my-layout.json` is the layout in use. What is in it:
+
+* the sidebar: spaces, the **Agents** list (`my-agents`, ours: it says the pull request of
+  every agent) and the footer;
+* the tab bar (`github-tabs`), which is where the pull requests of the GitHub/ChatGPT review get
+  a tab each;
+* the panel stack `panel-body`, whose child IDs are kept as they were:
+  * `files` - the File Explorer;
+  * `changes` - the Changes panel of the app: what is not committed yet;
+  * `git` - the Git panel (`git-panel-gpt`): the repository itself, its state, its commits and its
+    pull requests;
+  * `search` - the Project Search, which returns to `files`.
+
+The stack starts on `files`.
+* `search-keys` - a zero-height `project-search` helper that is always there. It is what shows the
+  search when the panel is hidden, so the search is one key away without the panel being open;
+* `link_handlers: ["editor-links"]` - so that a path in the terminal opens in our editor.
+
+Go to File is a popup (`mod.open:go-to-file`) and needs no block in the layout. The file editor
+is a pane of its own, opened by the file tools - it is not a child of the panel stack.
+
+### Keys
+
+Upstream's default keys are not copied verbatim: `ctrl-shift-e` splits a pane here, `ctrl-shift-f`
+searches the terminal, and a global `ctrl-z` would take the job control of the terminal away.
+The keys that were added are:
+
+| Key | Action |
+| --- | --- |
+| `ctrl-alt-o` | Go to File (`mod.open:go-to-file`) |
+| `ctrl-alt-f` | Project Search: show the panel and search (`project-search.toggle`) |
+| `f4` / `shift-f4` | next / previous search result |
+| `ctrl-alt-z` | File Explorer: undo the last operation (`file-explorer.undo`) |
+
+They are checked against the keymap the running app made of `keys.json`
+(`docs/tests/fixtures/herdr-keys.json`), so a binding the app would not take is caught without a
+keyboard. The keys themselves are still to be pressed by hand: this machine runs Wayland, where a
+key cannot be sent from the outside.
+
+## Platform and dependencies
+
+The app is Herdr app 0.1.20. The API it offers is the one of that version: `AGENTS.md` and
+`herdr.d.ts` in `~/.config/herdr-app` are shipped by the app and describe the mod API it supports.
+They are not copied into this repository, so that the types never go stale against the app.
+
+External programs that are needed:
+
+| Program | Why |
+| --- | --- |
+| `rg` (ripgrep) | Project Search and Go to File. It must be on the machine **of the project**, not only here: a search of a remote project runs `rg` there |
+| `flock` (util-linux) | the lock of the remote save. Part of every Linux; a machine without it cannot save a file this way, and says so |
+| `git` | the Git panel and the GitHub review |
+| `gh` | the GitHub mod: pull requests, issues, worktrees |
+| `python3` | herdr-pkg, and the HTML preview of the editor |
+| `setsid`, GNU coreutils (`mv -T -n`, `cp --attributes-only`, `readlink -n`, `stat`) | the search process group and the file operations |
+
+The Explorer does its file operations itself, in shell (`mods/file-explorer/scripts/*.sh`): copy,
+move and make, with a staging folder of its own and a rollback that puts the file back where it
+was. There is no macOS Finder integration in it: no Finder clipboard, no drag and drop of files
+from the Finder, no Finder "Add Files", no Trash. The only file manager it knows is the panel
+itself.
+
+Herdr mods are trusted executable code that runs with the user's permissions. Read the source and
+the risk summary of a package before it is installed.
+
+## Validation
+
+Three different things, none of which replaces the others:
+
+1. **The Node suite** - `npm test`, the pure tests in `docs/tests`. No network, no window, no
+   home directory. It covers the shell of the file operations, the remote save, the search, the
+   keys and the layout.
+2. **The static check** - `herdr-app check <mod>` loads a mod in Herdr's own engine and says what
+   is wrong with it. It needs Herdr, so it stays on this machine:
+
+       herdr-app check ~/.config/herdr-app/mods/file-explorer
+       herdr-app check ~/.config/herdr-app/mods/project-search
+       herdr-app check ~/.config/herdr-app/mods/go-to-file
+       herdr-app check ~/.config/herdr-app/mods/file-editor
+
+3. **The window** - the smoke test no suite replaces: switch the layout, focus the terminal and
+   the editor, search in a local and in a remote project, copy and move a file in the Explorer,
+   replace and undo in the Search, open a file with Go to File, save a file in the editor and see
+   it arrive on the other machine. `herdr-app status` says what the window shows, and
+   `herdr-app do app.restart` restarts it after the dotfiles have been applied.
+
+The order is always the same: apply, run the suite, run the check, then look at the window.
