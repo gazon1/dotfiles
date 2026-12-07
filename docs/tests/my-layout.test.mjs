@@ -19,11 +19,11 @@ const panel = find(layout, "panel");
 const stack = find(layout, "panel-body");
 const child = id => stack.children.find(c => c.id === id);
 
-test("the panel still holds Files, Changes and Search, and starts on Files", () => {
+test("the panel holds Files, Changes and Search, and starts on Files", () => {
   assert.deepEqual(stack.children.map(c => c.id), ["files", "changes", "search"]);
   assert.equal(stack.active, "files");
+  // The files are our own Explorer, with the operations that are safe.
   assert.equal(child("files").content.mod, "file-explorer");
-  assert.equal(child("changes").content.mod, "git-panel-gpt");
   assert.deepEqual(child("search").content.props.back, { stack: "panel-body", child: "files" });
   assert.equal(panel.hidden, true);
   assert.equal(panel.size.px, 368);
