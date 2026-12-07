@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { functionsFrom } from "./mod-view.mjs";
 import { sh, scratch } from "./shell.mjs";
@@ -246,6 +246,77 @@ exec /bin/mv "$@"
   try {
     await assert.rejects(() => write(file, null, "new", "old"), /now at/);
   } finally { path = process.env.PATH; }
+  assert.deepEqual(readdirSync(join(dir, "a.txt")), []);
+  assert.equal(read(join(dir, "a.txt.saved")), "new");
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("the file is written where there is no flock", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "old");
+  // A Mac has no flock: the lock is then a folder of our own, and the save is made all the
+  // same -- there is no save without the lock.
+  const fake = scratch("noflock");
+  for (const tool of ["rm", "cat", "cp", "cmp", "mv", "ln", "mkdir", "chmod", "ls", "cut", "id", "cksum", "find", "sleep", "readlink", "sh", "rmdir"]) {
+    const where = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+    symlinkSync(where, join(fake, tool));
+  }
+  path = fake;
+  try { await write(file, null, "new", "old"); }
+  finally { path = process.env.PATH; }
+  assert.equal(read(file), "new");
+  assert.deepEqual(leftovers(dir), []);
+  // The lock is let go when the save is over.
+  const lockdir = join(locks, "herdr-locks");
+  assert.deepEqual(existsSync(lockdir) ? readdirSync(lockdir).filter(n => n.endsWith(".d")) : [], []);
+});
+
+test("a file that changes in the instant before the rename is not written over", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "old");
+  // Another program writes the file in the instant between the check and the rename: the
+  // save finds it changed and writes nothing, so the change of the other program stays.
+  const fake = scratch("fake");
+  write_(join(fake, "cat"), `#!/bin/sh
+for a in "$@"; do last=$a; done
+case "$last" in
+  *.new) printf 'somebody else' > "${file}" ;;
+esac
+exec /bin/cat "$@"
+`);
+  chmodSync(join(fake, "cat"), 0o755);
+  path = `${fake}:${process.env.PATH}`;
+  try {
+    await assert.rejects(() => write(file, null, "new", "old"), Stale);
+  } finally { path = process.env.PATH; }
+  assert.equal(read(file), "somebody else");
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("a folder that takes the name of a file that was not there does not swallow it", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  // The file is not there yet, and a folder takes the name in between: the link that claims
+  // the name goes inside the folder, and comes out again -- nothing of ours is left there.
+  const fake = scratch("fake");
+  write_(join(fake, "ln"), `#!/bin/sh
+home=$(dirname "$0")
+if [ ! -e "$home/.used" ]; then
+  touch "$home/.used"
+  for a in "$@"; do last=$a; done
+  mkdir -p "$last"
+fi
+exec /bin/ln "$@"
+`);
+  chmodSync(join(fake, "ln"), 0o755);
+  path = `${fake}:${process.env.PATH}`;
+  try {
+    await assert.rejects(() => write(file, null, "new", null), /now at/);
+  } finally { path = process.env.PATH; }
+  // The folder that took the name holds nothing of ours, and the text is not lost: it is
+  // where the save says it is.
   assert.deepEqual(readdirSync(join(dir, "a.txt")), []);
   assert.equal(read(join(dir, "a.txt.saved")), "new");
   assert.deepEqual(leftovers(dir), []);

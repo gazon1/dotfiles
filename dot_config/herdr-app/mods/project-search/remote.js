@@ -26,11 +26,15 @@
 // Two saves of the same file at the same time: the one that comes second finds the file
 // changed and is stale. That holds for saves that follow this protocol, which take a lock on
 // the file while they write. Another program writing the file in the very instant of the
-// rename is held by nothing, as it is not held by writeTextFile either.
+// rename is held by nothing, as it is not held by writeTextFile either: the file is compared
+// with what was read again, right before the rename, so that only that one instant is open.
 //
-// The lock is a file in a folder of our own (mode 700, ours), so that nobody else can put a
-// file there: a link in place of the lock is never opened, and never written through. There is
-// no lock without `flock`: if it cannot be taken, the save is not made.
+// The lock is in a folder of our own (mode 700, ours), so that nobody else can put a file
+// there: a link in place of the lock is never opened, and never written through. There is no
+// save without the lock: if it cannot be taken, the save is not made. Where `flock` is there
+// (Linux), the lock is a file it holds, and the kernel lets it go when the save is cut off.
+// Where it is not (a Mac has none), the lock is a folder of our own: making a folder is
+// atomic, so two saves cannot both take it, and it is taken again when it is old.
 import { exec } from "herdr";
 
 // $1: look | part | done | drop   $2: the file   $3: the id of this save
@@ -100,18 +104,38 @@ part|done)
     lockdir=/tmp/herdr-locks-$(id -u)
   fi
   [ -L "$lockdir" ] && exit 1
-  command -v flock >/dev/null 2>&1 || exit 1
   mkdir -m 700 -p "$lockdir" 2>/dev/null || exit 1
   chmod 700 "$lockdir" 2>/dev/null
   # The folder is ours: one of another account, or a link in place of it, is not used.
   [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || exit 1
   [ "$(ls -dn "$lockdir" | cut -d " " -f 3)" = "$(id -u)" ] || exit 1
   lock=$lockdir/herdr-$(printf %s "$dst" | cksum | cut -d " " -f 1).lock
-  # The lock file is ours: a link in place of it is never opened, and never written through.
-  if [ -L "$lock" ]; then exit 1; fi
-  if [ ! -e "$lock" ]; then ( set -C; : > "$lock" ) 2>/dev/null || exit 1; fi
-  exec 9>"$lock" || exit 1
-  flock -x 9 || exit 1
+  # The lock is ours: a link in place of it is never opened, and never written through.
+  if [ -L "$lock" ] || [ -L "$lock.d" ]; then exit 1; fi
+  if command -v flock >/dev/null 2>&1; then
+    # Where flock is there, the lock is a file it holds: the kernel lets it go when the save is
+    # cut off.
+    if [ ! -e "$lock" ]; then ( set -C; : > "$lock" ) 2>/dev/null || exit 1; fi
+    exec 9>"$lock" || exit 1
+    flock -x 9 || exit 1
+  else
+    # Where flock is not there (a Mac has none), the lock is a folder of our own: making a
+    # folder is atomic, so two saves cannot both take it. A folder that is old was left by a
+    # save that was cut off: it is taken again.
+    tries=0
+    while :; do
+      if mkdir -- "$lock.d" 2>/dev/null; then break; fi
+      if [ ! -d "$lock.d" ]; then exit 1; fi
+      if [ -n "$(find "$lock.d" -type d -mmin +5 2>/dev/null)" ]; then
+        rmdir -- "$lock.d" 2>/dev/null
+      fi
+      tries=$((tries + 1))
+      if [ "$tries" -gt 60 ]; then echo "Another save of this file is in progress" >&2; exit 1; fi
+      sleep 1
+    done
+    # The lock is let go when the save ends, however it ends.
+    trap "rmdir -- $lock.d 2>/dev/null" 0
+  fi
   if [ -e "$orig" ]; then
     # It was there when it was read: it must be the same now, byte for byte.
     if [ -d "$dst" ]; then cleanup; exit 17; fi
@@ -124,6 +148,9 @@ part|done)
     # The text is the same as what is there: nothing to write, and the file keeps its time.
     if cmp -s -- "$stage" "$new"; then cleanup; exit 0; fi
     cat -- "$new" > "$stage" || { cleanup; exit 1; }
+    # The file must still be what it was: a change that landed while the text was written
+    # would be lost by the rename, so it is looked for again, right before it.
+    if ! cmp -s -- "$dst" "$orig"; then rm -f "$stage"; exit 17; fi
     # The name must be the file's own: a folder that took it would take the file inside it.
     if [ -d "$dst" ]; then cleanup; exit 17; fi
     mv -- "$stage" "$dst" || { cleanup; exit 1; }
@@ -146,7 +173,24 @@ part|done)
     if [ -e "$dst" ] || [ -L "$dst" ]; then exit 17; fi
     cp -- "$new" "$stage" || { cleanup; exit 1; }
     # The name is claimed with a link, which fails when the name is taken.
-    ln -- "$stage" "$dst" 2>/dev/null || { rm -f "$stage"; exit 17; }
+    if ! ln -- "$stage" "$dst" 2>/dev/null; then
+      rm -f "$stage"
+      exit 17
+    fi
+    if [ -d "$dst" ]; then
+      # A folder took the name: the link went inside it. It comes out again, under a name of
+      # its own next to the folder, so that no text is lost and nothing is left inside.
+      out=$d/$b.saved
+      if [ -e "$out" ] || [ -L "$out" ]; then out=$d/$b.saved-$2; fi
+      if mv -- "$dst/$stage_name" "$out" 2>/dev/null; then
+        cleanup
+        echo "The file is now at $out" >&2
+      else
+        cleanup
+        echo "The file is now at $dst/$stage_name" >&2
+      fi
+      exit 19
+    fi
   fi
   cleanup
   exit 0 ;;
