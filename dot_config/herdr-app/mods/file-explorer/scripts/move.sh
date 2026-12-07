@@ -47,6 +47,33 @@ take() { if ours "$1"; then rm -f -- "$1"; fi; }
 # A file that is inside a folder that took the name comes out of it, where it is told.
 get() { if ours "$1"; then mv -n -- "$1" "$2" 2>/dev/null; fi; }
 
+# The file goes back to the name it came from, if that name is free and is not a folder: a file
+# moved onto a folder goes inside it, and that is not a rollback. What is left of the file, and
+# where it is, is told: 'left' is where the file is when it could not be put back.
+back() {
+  from=$1
+  to=$2
+  b=${from##*/}
+  left=$from
+  [ -e "$from" ] || [ -L "$from" ] || return 0
+  if [ ! -d "$to" ]; then
+    # The move is checked, and not taken for granted: 'mv -n' moves nothing when the name is
+    # taken, and says nothing about it.
+    if mv -n -- "$from" "$to" 2>/dev/null && [ ! -e "$from" ] && [ ! -L "$from" ] && ours "$to"; then
+      return 0
+    fi
+  fi
+  # A folder took the name: the file is inside it, under the name of its own. It comes out.
+  if [ -e "$to/$b" ] && ours "$to/$b"; then
+    if mv -n -- "$to/$b" "$from" 2>/dev/null && [ ! -e "$to/$b" ] && [ ! -L "$to/$b" ]; then
+      left=$from
+    else
+      left=$to/$b
+    fi
+  fi
+  return 1
+}
+
 # Only a change of case may find its target where it is: where names ignore case, the old
 # name and the new one are the same name, and it is the same file ('-ef'). It is moved aside
 # and linked to its own name, so that the name is claimed there too.
@@ -66,12 +93,10 @@ if [ "$mode" = case ] && [ "$src" -ef "$dst" ]; then
     # free; a folder that took the name does not keep it: the file comes out of it.
     if [ ! -e "$held" ]; then get "$dst/held" "$held"; fi
     if [ -e "$held" ]; then take "$dst/held"; fi
-    if [ ! -d "$src" ]; then
-      if ln -- "$held" "$src" 2>/dev/null; then rm -rf -- "$side"; exit 17; fi
-      if mv -n -- "$held" "$src" 2>/dev/null && [ ! -e "$held" ] && [ ! -L "$held" ]; then rm -rf -- "$side"; exit 17; fi
-    fi
-    if [ -e "$held" ]; then echo "The file is now at $held" >&2; exit 19; fi
-    rm -rf -- "$side"; exit 17
+    # The file goes back where it came from, if that name is free and is not a folder.
+    if back "$held" "$src"; then rm -rf -- "$side"; exit 17; fi
+    case $left in "$side"/*) ;; *) rm -rf -- "$side" ;; esac
+    echo "The file is now at $left" >&2; exit 19
   fi
   [ -e "$dst" ] || [ -L "$dst" ] || exit 19
   exit 0
@@ -102,10 +127,8 @@ else
   if [ -e "$held/$name" ] && ours "$held/$name"; then
     # A folder took the name of its own: the file is inside it. It comes out, or it says
     # where it is.
-    if mv -n -- "$held/$name" "$src" 2>/dev/null && [ ! -e "$held/$name" ] && [ ! -L "$held/$name" ]; then
-      rm -rf -- "$side"; exit 19
-    fi
-    echo "The file is now at $held/$name" >&2
+    if back "$held/$name" "$src"; then rm -rf -- "$side"; exit 19; fi
+    echo "The file is now at $left" >&2
     exit 19
   fi
   mv -n -- "$held" "$dst" 2>/dev/null
@@ -114,12 +137,13 @@ else
     mv -n -- "$dst/$hname" "$held" 2>/dev/null
   fi
   if [ -e "$held" ] || [ -L "$held" ]; then
-    # The name was taken in between: the file goes back where it came from.
+    # The name was taken in between: the file goes back where it came from, if that name is
+    # free and is not a folder: a file moved onto a folder goes inside it, and that is not a
+    # rollback. What is left of the file, and where it is, is told.
     if [ -e "$dst" ] || [ -L "$dst" ]; then why=17; else why=19; fi
-    if mv -n -- "$held" "$src" 2>/dev/null && [ ! -e "$held" ] && [ ! -L "$held" ]; then
-      rm -rf -- "$side"; exit $why
-    fi
-    echo "The file is now at $held" >&2
+    if back "$held" "$src"; then rm -rf -- "$side"; exit $why; fi
+    case $left in "$side"/*) ;; *) rm -rf -- "$side" ;; esac
+    echo "The file is now at $left" >&2
     exit 19
   fi
   rm -rf -- "$side"

@@ -18,36 +18,40 @@
 # of a private file is not readable by another account, even for the time the save takes.
 #
 # A file that is a link to another file is written through the link: the link stays a link and
-# the file it points at is the one that is written. The mode and the owner of that file are
-# kept; what pointed at it (a hard link) does not follow it to the new file.
+# the file it points at is the one that is written. The mode, the owner, the times and the
+# extended attributes of that file (the capabilities of a program, for one) are kept; what
+# pointed at it (a hard link) does not follow it to the new file: after the write the new file
+# is a file of its own, and the other name still points at the old one.
 #
 # Two saves of the same file at the same time: the one that comes second finds the file
 # changed and is stale. That holds for saves that follow this protocol, which take a lock on
-# the file while they write. Another program writing the file in the very instant of the
-# rename is held by nothing, as it is not held by writeTextFile either: the file is compared
-# with what was read again, right before the rename, so that only that one instant is open.
+# the file while they write. The lock is named after the file itself -- the folder it is in,
+# the way it was spelled, put in one shape -- so that two spellings of one file (a link in the
+# way, a '..' in the path) take one lock and cannot both write. Another program writing the
+# file in the very instant of the rename is held by nothing, as it is not held by writeTextFile
+# either: the file is compared with what was read again, right before the rename, so that only
+# that one instant is open.
 #
 # The lock is in a folder of our own (mode 700, ours), so that nobody else can put a file
 # there: a link in place of the lock is never opened, and never written through. There is no
-# save without the lock: if it cannot be taken, the save is not made. Where flock is there
-# (Linux), the lock is a file it holds, and the kernel lets it go when the save is cut off.
-# Where it is not (a slim install may have none), the lock is a folder of our own: making a folder is
-# atomic, so two saves cannot both take it. The number of the save that holds it is written
-# in the folder: a lock whose save is gone is taken again, and a lock whose save is still
-# running is never taken away from it, however long that save takes.
+# save without the lock: if it cannot be taken, the save is not made. The lock is a file that
+# flock holds: the kernel lets it go when the save is cut off. flock is part of util-linux and
+# is on every Linux; a machine without it cannot save a file this way, and says so.
 # What this protocol promises, and what it does not:
 #
 #   Promised: the file is written as a whole or not at all (the text takes its place in one
 #   rename); a file that is no longer what was read is not written over (the save is stale);
-#   the mode and the owner of the file are kept, or the save is not made at all; a link stays
-#   a link and the file it points at is the one that is written; two saves of this protocol
-#   at once: one is written, the other is stale; what the save makes is private, and nothing
-#   of it is left beside the file when the save ends.
+#   the mode, the owner and the extended attributes of the file are kept, or the save is not
+#   made at all; a link stays a link and the file it points at is the one that is written; two
+#   saves of this protocol at once: one is written, the other is stale; what the save makes is
+#   private, and nothing of it is left beside the file when the save ends.
 #
 #   Not promised: this is not a compare-and-swap against every other program. A program that
 #   writes the file in the very instant of the rename is held by nothing: the file is
 #   compared with what was read again, right before the rename, so that window is one
 #   instruction long. The lock binds the saves that follow this protocol, and nothing else.
+#   Two names of one file (a hard link) take two locks, and the file they point at is not the
+#   same one after the write: a save through one name is not seen by a save through the other.
 #
 #   When the machine goes away, the save cannot be finished: the file is not written, and what
 #   the save made stays on that machine -- its own folder beside the file, private, holding a
@@ -71,6 +75,9 @@ resolve() {
   printf %s "$p"
 }
 
+# The number of a file: what ends up under a name must be the file that was moved.
+num() { i=$(ls -di -- "$1" 2>/dev/null); i=${i%% *}; printf %s "$i"; }
+
 # The folder of a save: ours, of this account, a folder of its own, and not a link, so that
 # what is in it is only ever read by us. The name of it is one nobody else can guess.
 side_ours() {
@@ -89,19 +96,34 @@ cleanup() {
 }
 
 # A folder took the name of the file: the file is inside it. It comes out again, under a name
-# of its own next to the folder, so that no text is lost and nothing is left inside.
+# of its own next to the folder, so that no text is lost and nothing is left inside. The name
+# it comes out to is one that is free: a name that is taken is not overwritten, and the next
+# one is tried. What the move did is checked, and not taken for granted: 'mv -n' says nothing
+# when the name is taken, and the file must be where it is said to be. The folder of the save
+# is only removed when the file is out of it: a file that could not be moved out is not thrown
+# away with the folder.
 out_of_folder() {
-  out=$(dirname "$dst")/$(basename "$dst").saved
-  if [ -e "$out" ] || [ -L "$out" ]; then out=$out-$3; fi
   src=$dst/stage
   [ -e "$src" ] || src=$side/stage
-  if mv -n -- "$src" "$out" 2>/dev/null; then
-    cleanup
-    echo "The file is now at $out" >&2
-  else
-    cleanup
-    echo "The file is now at $src" >&2
-  fi
+  dir=$(dirname -- "$dst")
+  base=$(basename -- "$dst").saved
+  out=$dir/$base
+  n=0
+  while [ "$n" -lt 100 ]; do
+    if [ ! -e "$out" ] && [ ! -L "$out" ]; then
+      ino=$(num "$src")
+      if mv -n -- "$src" "$out" 2>/dev/null && [ ! -e "$src" ] && [ ! -L "$src" ] && [ "$(num "$out")" = "$ino" ]; then
+        cleanup
+        echo "The file is now at $out" >&2
+        exit 19
+      fi
+    fi
+    n=$((n + 1))
+    out=$dir/$base-$n
+  done
+  # The file could not be moved out of the folder that took its name: it stays where it is,
+  # and that is said. The folder of the save is kept: the file is in it.
+  echo "The file is now at $src" >&2
   exit 19
 }
 
@@ -163,56 +185,33 @@ part|done)
   # The folder is ours: one of another account, or a link in place of it, is not used.
   [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || exit 1
   [ "$(ls -dn "$lockdir" | cut -d " " -f 3)" = "$(id -u)" ] || exit 1
-  lock=$lockdir/herdr-$(printf %s "$dst" | cksum | cut -d " " -f 1).lock
+  # The lock is named after the file, not after the way it was spelled: the folder it is in is
+  # put in one shape (a '..' in it, a link in the way), and the name of the file is added to it.
+  # Two spellings of one file take one lock, and cannot both write.
+  case $d in /*) ;; *) d=./$d ;; esac
+  real=$(cd -P "$d" 2>/dev/null && pwd -P) || real=""
+  [ -n "$real" ] || real=$d
+  lock=$lockdir/herdr-$(printf %s "$real/$(basename -- "$dst")" | cksum | cut -d " " -f 1).lock
   # The lock is ours: a link in place of it is never opened, and never written through.
   if [ -L "$lock" ] || [ -L "$lock.d" ]; then exit 1; fi
-  if command -v flock >/dev/null 2>&1; then
-    # Where flock is there, the lock is a file it holds: the kernel lets it go when the save is
-    # cut off.
-    if [ ! -e "$lock" ]; then ( set -C; : > "$lock" ) 2>/dev/null || exit 1; fi
-    exec 9>"$lock" || exit 1
-    flock -x 9 || exit 1
-  else
-    # Where flock is not there (a slim install may have none), the lock is a folder of our own: making a
-    # folder is atomic, so two saves cannot both take it. The number of the save that holds it
-    # is written in it: a lock whose save is gone is taken again, and a lock whose save is
-    # still running is never taken away from it, however long that save takes.
-    tries=0
-    while :; do
-      if mkdir -- "$lock.d" 2>/dev/null; then break; fi
-      if [ ! -d "$lock.d" ]; then exit 1; fi
-      holder=$(cat -- "$lock.d/pid" 2>/dev/null)
-      case $holder in
-        '' | *[!0-9]*)
-          # The number is not there: the lock says nothing about a save, and how old it is says
-          # nothing either. It is not taken.
-          ;;
-        *)
-          # The save that holds the lock is not running any more: the lock is taken again.
-          if ! kill -0 "$holder" 2>/dev/null; then
-            rm -f -- "$lock.d/pid" 2>/dev/null
-            rmdir -- "$lock.d" 2>/dev/null
-          fi
-          ;;
-      esac
-      tries=$((tries + 1))
-      if [ "$tries" -gt 60 ]; then echo "Another save of this file is in progress" >&2; exit 1; fi
-      sleep 1
-    done
-    printf '%s\n' "$$" > "$lock.d/pid" || exit 1
-    # The lock is let go when the save ends, however it ends.
-    unlock() { rm -f -- "$lock.d/pid" 2>/dev/null; rmdir -- "$lock.d" 2>/dev/null; return 0; }
-    trap unlock 0
+  # The lock is a file that flock holds: the kernel lets it go when the save is cut off. There
+  # is no lock without flock: a machine without it cannot save a file this way.
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "flock is not on this machine: the file cannot be saved safely" >&2
+    exit 1
   fi
+  if [ ! -e "$lock" ]; then ( set -C; : > "$lock" ) 2>/dev/null || exit 1; fi
+  exec 9>"$lock" || exit 1
+  flock -x 9 || exit 1
   if [ -e "$side/orig" ]; then
     # It was there when it was read: it must be the same now, byte for byte.
     if [ -d "$dst" ]; then cleanup; exit 17; fi
-    # The copy that takes the place of the file keeps the mode and the owner of the file. When
-    # they cannot be kept, the save is not made: the file stays as it is, with the mode and the
-    # owner it had.
-    if ! cp -p -- "$dst" "$side/stage" 2>/dev/null; then
+    # The copy that takes the place of the file keeps what the file had: its mode, its owner,
+    # its times and its extended attributes (the capabilities of a program, for one). When
+    # they cannot be kept, the save is not made: the file stays as it is, with what it had.
+    if ! cp --preserve=all -- "$dst" "$side/stage" 2>/dev/null; then
       cleanup
-      echo "The mode and the owner of the file could not be kept" >&2
+      echo "The mode, the owner and the attributes of the file could not be kept" >&2
       exit 1
     fi
     cmp -s -- "$side/stage" "$side/orig" || { rm -f -- "$side/stage"; exit 17; }

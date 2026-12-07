@@ -1373,7 +1373,6 @@
         "ops.js": "983f71c1c4eb4c7adce1455bb3a2adf0ec35df89",
         "refresh.svg": "d3750eb797dc5d965bbcaf319bddf07687a5b5a0",
         "remote.js": "7238b584b450551be4001284d5c4cd90510d2181",
-        "remote.sh": "51d355ae65036edb4a1f3a254bb30b2151e1146c",
         "replace-all.svg": "07de3aa93f3ae0eef7fbf317ecb7c9a8d4541006",
         "replace.svg": "9f82f96ee4420bc6268738c7f825d618ca7bfc80",
         "search.js": "fc8ae9cdfc602bcad6e691266087154958c0fd18"
@@ -1453,7 +1452,6 @@
         "main.js",
         "ops.js",
         "remote.js",
-        "remote.sh",
         "search.js"
       ],
       "name": "project-search",

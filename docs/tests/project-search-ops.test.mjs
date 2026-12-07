@@ -2,7 +2,7 @@
 // that could not look everywhere. The shell is run as the app runs it, with ripgrep itself.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { functionsFrom } from "./mod-view.mjs";
 import { sh, scratch } from "./shell.mjs";
@@ -17,7 +17,7 @@ const host = {
   shared: () => null, setShared: () => {}, readTextFile: () => null, writeTextFile: () => {},
   search, remote: {},
 };
-const { find } = functionsFrom(OPS, host, ["find"]);
+const { find, stop } = functionsFrom(OPS, host, ["find", "stop"]);
 
 // A search of a folder, with what is asked for and nothing else.
 const ask = (root, o) => find(root, null, { query: "hello", cs: false, word: false, regex: false, ignored: false, include: "", exclude: "", replacing: false, to: "", ...o }, () => false, "test-token");
@@ -69,4 +69,57 @@ test("a search with more matches than are asked for is cut short, and says so", 
   const got = await ask(dir, {});
   assert.equal(got.count, 2000);
   assert.equal(got.capped, true);
+});
+
+test("a folder with a comma in its name is that folder, and not another one", async () => {
+  const dir = scratch("search");
+  mkdirSync(join(dir, "reports,old"));
+  mkdirSync(join(dir, "reportsXold"));
+  writeFileSync(join(dir, "reports,old", "a.txt"), "hello there\n");
+  writeFileSync(join(dir, "reportsXold", "b.txt"), "hello there too\n");
+  // The filter is the name of the folder, with the comma behind a backslash: it is one
+  // folder, and not a pattern that lets another folder of another name in.
+  const got = await ask(dir, { include: "./reports\\,old" });
+  assert.deepEqual(Array.from(got.files, (f) => f.path), ["reports,old/a.txt"]);
+});
+
+test("a file that is not UTF-8 is said, and not passed off as everything", async () => {
+  const dir = scratch("search");
+  writeFileSync(join(dir, "a.txt"), "hello there\n");
+  // A line that is not UTF-8 comes as bytes: there is no text to show, and no place to
+  // replace it. The search says that it is not everything that was found.
+  writeFileSync(join(dir, "b.bin"), Buffer.from([0x68, 0x65, 0x6c, 0x6c, 0x6f, 0xff, 0x0a]));
+  const got = await ask(dir, {});
+  assert.equal(got.count, 1, "the match that can be shown is there");
+  assert.ok(got.skipped > 0, "the match that could not be shown is counted");
+});
+
+test("the files of a search are in a folder of their own, and stopping it takes only that", async () => {
+  const home = scratch("tmp");
+  const token = "stoptoken";
+  // The folder of a search: ours alone, and it goes when the search is stopped.
+  const mine = join(home, "herdr-project-search." + token + ".abc123");
+  mkdirSync(mine, { mode: 0o700 });
+  writeFileSync(join(mine, "pid"), "999999\n");
+  // A link in place of another folder of a search: it is not ours, and it is not touched.
+  const victim = scratch("victim");
+  writeFileSync(join(victim, "keep"), "keep me");
+  const other = join(home, "herdr-project-search." + token + ".def456");
+  symlinkSync(victim, other);
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = home;
+  try { await stop(token, null); } finally { process.env.TMPDIR = before; }
+  assert.equal(existsSync(mine), false, "the folder of the search is gone");
+  assert.equal(existsSync(other), true, "a link is not followed, and not removed");
+  assert.equal(readFileSync(join(victim, "keep"), "utf8"), "keep me");
+});
+
+test("a search leaves nothing of itself behind", async () => {
+  const home = scratch("tmp");
+  const dir = scratch("search");
+  writeFileSync(join(dir, "a.txt"), "hello there\n");
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = home;
+  try { await ask(dir, {}); } finally { process.env.TMPDIR = before; }
+  assert.deepEqual(readdirSync(home).filter((n) => n.startsWith("herdr-project-search")), []);
 });

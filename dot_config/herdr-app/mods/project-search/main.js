@@ -808,6 +808,9 @@ export default class ProjectSearch extends View {
       if (r.capped) text += " · there are more";
       // Some files could not be read: what was found is found, but it is not everything.
       if (r.errors) text += ` · ${count(r.errors, "file", "files")} could not be read`;
+      // A match in a file that is not UTF-8 cannot be shown, and cannot be replaced: it is
+      // counted, so that the list is not passed off as everything that was found.
+      if (r.skipped) text += ` · ${count(r.skipped, "match", "matches")} could not be shown`;
       if (waiting) text += " · searching…"; else if (!this.fresh()) text += " · ↩ to search again";
     }
     return h_flex().id("ps-status").h(26).flex_none().pl(12).pr(8).gap(4).items_center().border_b(1).border_color(t.border)

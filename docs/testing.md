@@ -67,7 +67,12 @@ The file operations of the Explorer and the save of the Search and of the editor
 scripts, and they are files of their own:
 
     dot_config/herdr-app/mods/file-explorer/scripts/{move,make,copy}.sh
-    dot_config/herdr-app/mods/{project-search,file-editor}/remote.sh
+    dot_config/herdr-app/remote-save.sh
+
+The save of a file on another machine is one script for both mods that save a file: the file
+editor and the project search read the same one, in the home of the app, so that they cannot
+drift apart. It needs flock, which is part of util-linux and is on every Linux: a machine
+without it cannot save a file this way, and says so.
 
 The mod reads them when it needs them, so they can be read, changed and checked as shell, and
 not as a string in a JavaScript file. They can also be run by hand, on a folder of one's own,

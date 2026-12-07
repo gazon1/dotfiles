@@ -70,6 +70,42 @@ exit 1
   assert.equal(read(join(dir, "b.txt")), "OTHER");
 });
 
+test("a folder that takes the name the file came from does not swallow the file", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "SOURCE");
+  // The name the file came from is taken by a folder in between: a file moved onto a folder
+  // goes inside it, and that is not a rollback. The file comes out of it, and where it is
+  // left is said.
+  const fake = scratch("fake");
+  write(join(fake, "ln"), "#!/bin/sh\nexit 1\n");
+  write(join(fake, "mv"), `#!/bin/sh
+home=$(dirname "$0")
+for a in "$@"; do last=$a; done
+n=$(cat "$home/.n" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$home/.n"
+case "$n" in
+  2) mkdir -p "$last" ;;
+  4) mkdir -p "$last" ;;
+esac
+exec /bin/mv "$@"
+`);
+  chmodSync(join(fake, "ln"), 0o755);
+  chmodSync(join(fake, "mv"), 0o755);
+  path = `${fake}:${process.env.PATH}`;
+  let done;
+  try { done = await moved(dir, "a.txt", "b.txt"); }
+  finally { path = process.env.PATH; }
+  assert.match(done.error ?? "", /now at/, "the move says where the file is");
+  // Nothing of ours is left inside the folder that took the name it came from.
+  assert.deepEqual(readdirSync(join(dir, "a.txt")), []);
+  assert.deepEqual(readdirSync(join(dir, "b.txt")), []);
+  // And the text is not lost: it is where the move says it is.
+  const where = done.error?.match(/now at (.+)/)?.[1]?.trim();
+  assert.ok(where, "the move says where the file is");
+  assert.equal(read(where), "SOURCE");
+});
+
 test("a change of case is a move, and the file keeps its place", async () => {
   const dir = scratch("explorer");
   write(join(dir, "A.txt"), "hello");

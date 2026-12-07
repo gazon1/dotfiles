@@ -34,23 +34,23 @@
 //
 // The lock is in a folder of our own (mode 700, ours), so that nobody else can put a file
 // there: a link in place of the lock is never opened, and never written through. There is no
-// save without the lock: if it cannot be taken, the save is not made. Where flock is there
-// (Linux), the lock is a file it holds, and the kernel lets it go when the save is cut off.
-// Where it is not (a slim install may have none), the lock is a folder of our own: making a folder is
-// atomic, so two saves cannot both take it. The number of the save that holds it is written
-// in the folder: a lock whose save is gone is taken again, and a lock whose save is still
-// running is never taken away from it, however long that save takes.
+// save without the lock: if it cannot be taken, the save is not made. The lock is a file that
+// flock holds, and the kernel lets it go when the save is cut off. flock is part of
+// util-linux and is on every Linux; a machine without it cannot save a file this way, and
+// says so. The lock is named after the file itself -- the folder it is in, the way it was
+// spelled, put in one shape -- so that two spellings of one file take one lock.
 //
-// The copy that takes the place of the file keeps its mode and its owner. When they cannot be
-// kept -- a file of another account, for instance -- the save is not made: a file whose
-// permissions changed under the one who saved it is worse than a file that was not saved.
+// The copy that takes the place of the file keeps what the file had: its mode, its owner,
+// its times and its extended attributes (the capabilities of a program, for one). When they
+// cannot be kept -- a file of another account, for instance -- the save is not made: a file
+// whose permissions changed under the one who saved it is worse than a file that was not saved.
 //
 // What this protocol promises, and what it does not:
 //
 //   Promised: the file is written as a whole or not at all -- the text takes its place in one
 //   rename, so the file is never half written; a file that is no longer what was read is not
-//   written over (the save is stale, and says so); the mode and the owner of the file are
-//   kept, or the save is not made at all; a link stays a link and the file it points at is
+//   written over (the save is stale, and says so); the mode, the owner and the extended
+//   attributes of the file are kept, or the save is not made at all; a link stays a link and the file it points at is
 //   the one that is written; two saves of this protocol at the same time: one is written and
 //   the other is stale; what a save makes is private (a folder of mode 700, with files of
 //   mode 600, under a name that cannot be guessed), and nothing of it is left beside the file
@@ -60,6 +60,8 @@
 //   writes the file in the very instant of the rename is held by nothing: the file is
 //   compared with what was read again, right before the rename, so that window is one
 //   instruction long. The lock binds the saves that follow this protocol, and nothing else.
+//   Two names of one file (a hard link) take two locks, and after the write the file is a file
+//   of its own: a save through one name is not seen by a save through the other.
 //
 //   When the machine goes away, or the editor is closed before the save is finished, the save
 //   cannot be completed: the file is not written (none of the new text ever reaches it), and
@@ -76,14 +78,15 @@ import { appHome, exec, readTextFile } from "herdr";
 // $6 (part|done): 1 for the first piece
 // 17: the file is not what was expected.
 
-// The shell of the save is a file of its own, remote.sh, next to this file: it is read when
-// it is first needed and kept, so that it can be read, checked and changed as shell, and not
-// as a string in this file.
+// The shell of the save is a file of its own, remote-save.sh, in the home of the app: it is
+// read when it is first needed and kept, so that it can be read, checked and changed as shell,
+// and not as a string in this file. The file editor and the project search save a file the
+// same way, and there is one script of it, so that the two cannot drift apart.
 let saved = null;
 export async function script() {
   if (!saved) {
-    saved = await readTextFile(appHome() + "/mods/file-editor/remote.sh");
-    if (!saved) throw new Error("The script remote.sh is not there");
+    saved = await readTextFile(appHome() + "/remote-save.sh");
+    if (!saved) throw new Error("The script remote-save.sh is not there");
   }
   return saved;
 }

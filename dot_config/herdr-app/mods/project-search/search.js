@@ -15,11 +15,26 @@ const KEEP = 4000, LONG = 20000;
 // What is shown of a line: this much before the match, and after it.
 const BEFORE = 28, AFTER = 200;
 
+// The list of filters, split on the commas that end a filter. A comma in a name is written
+// behind a backslash, and does not end the list: the name is one name, and not a pattern.
+function terms(text) {
+  const out = [];
+  let term = "";
+  const s = String(text ?? "");
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && s[i + 1] === ",") { term += ","; i++; continue; }
+    if (s[i] === ",") { out.push(term); term = ""; continue; }
+    term += s[i];
+  }
+  out.push(term);
+  return out;
+}
+
 // A filter field as ripgrep's globs. As in VS Code: "src" and "*.ts" count at any depth, a
 // folder stands for all in it, and "./src" is the folder at the project's top.
 export function globs(text, exclude) {
   const out = [];
-  for (let term of String(text ?? "").split(",")) {
+  for (let term of terms(text)) {
     term = term.trim().replace(/\/+$/, "");
     if (!term || term === ".") continue;
     const glob = term.startsWith("./") ? term.slice(1) : term.startsWith("/") || term.startsWith("**/") ? term : `**/${term}`;
@@ -29,14 +44,17 @@ export function globs(text, exclude) {
 }
 
 // A path as a filter that means that path only: nothing in it is a pattern. A comma would
-// end the filter, so it is asked for as "any one character".
-export const literal = (path) => path.replace(/[\\*?[\]{}!]/g, "\\$&").replace(/,/g, "?");
+// end the filter, so it is written behind a backslash -- and it stays the comma it is: it is
+// not "any one character", which would let a folder of another name in.
+export const literal = (path) => path.replace(/[\\*?[\]{}!]/g, "\\$&").replace(/,/g, "\\,");
 
 // ripgrep's arguments. The folder searched is the one it runs in, named (`./`): with no path
 // it may read its input instead.
 export function args(o) {
   // Nothing is silenced: what ripgrep could not read is said, and the panel says it too.
-  const a = ["--json", "--hidden", "--max-count", String(PER_FILE), o.cs ? "--case-sensitive" : "--ignore-case"];
+  // One line more than the limit is asked for: a file with exactly the limit is not cut, and
+  // the line that is one too many is what says that it is.
+  const a = ["--json", "--hidden", "--max-count", String(PER_FILE + 1), o.cs ? "--case-sensitive" : "--ignore-case"];
   if (o.word) a.push("--word-regexp");
   if (!o.regex) a.push("--fixed-strings");
   if (o.ignored) a.push("--no-ignore");
@@ -84,7 +102,7 @@ const flat = (s) => s.replace(/[\t\r\n]/g, " ");
 // (pieces()). The summary, ripgrep's last record, says the answer is whole.
 export function parse(out, fallback = null, most = MOST) {
   const files = new Map();
-  let count = 0, capped = false, whole = false, errors = 0;
+  let count = 0, capped = false, whole = false, errors = 0, skipped = 0;
   for (let at = 0; at < out.length; ) {
     const nl = out.indexOf("\n", at);
     // A line cut short: the output was.
@@ -104,8 +122,10 @@ export function parse(out, fallback = null, most = MOST) {
     try { r = JSON.parse(record); } catch { continue; }
     if (r?.type !== "match") continue;
     const d = r.data ?? {}, text = d.lines?.text, raw = d.path?.text;
-    // A line or a path that is not UTF-8 comes as bytes: not text to show or to replace.
-    if (typeof text !== "string" || typeof raw !== "string" || !Array.isArray(d.submatches)) continue;
+    // A line or a path that is not UTF-8 comes as bytes: not text to show, and not text to
+    // replace. The match is not lost quietly: it is counted, and the search says that it is
+    // not everything that was found.
+    if (typeof text !== "string" || typeof raw !== "string" || !Array.isArray(d.submatches)) { skipped++; continue; }
     const path = raw.startsWith("./") ? raw.slice(2) : raw;
     const body = text.endsWith("\n") ? text.slice(0, -1) : text;
     const subs = d.submatches.filter((s) => s.end > s.start);
@@ -114,8 +134,10 @@ export function parse(out, fallback = null, most = MOST) {
       : body.length <= LONG ? units(body, subs.flatMap((s) => [s.start, s.end])) : null;
     let file = files.get(path);
     if (!file) files.set(path, (file = { path, matches: [], lines: 0 }));
+    // A file with more lines than the limit is cut: the line that is one too many is what says
+    // so. A file with exactly the limit is not cut.
+    if (file.lines >= PER_FILE) { capped = true; continue; }
     file.lines++;
-    if (file.lines >= PER_FILE) capped = true;
     const lead = body.length - body.trimStart().length;
     for (let i = 0; i < subs.length; i++) {
       if (count >= most) { capped = true; break; }
@@ -129,11 +151,10 @@ export function parse(out, fallback = null, most = MOST) {
       });
       count++;
     }
-    if (count >= most) break;
   }
   if (!whole) capped = true;
   const list = [...files.values()].filter((f) => f.matches.length).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { files: list, count, capped: capped && count > 0, errors };
+  return { files: list, count, capped: capped && count > 0, errors, skipped };
 }
 
 // What a row shows of a match's line: { before, shown, after }, worked out once.
