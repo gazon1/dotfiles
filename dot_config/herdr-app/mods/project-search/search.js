@@ -88,8 +88,10 @@ export function units(text, bytes) {
 }
 
 const ASCII = /^[\x00-\x7f]*$/;
-// How a match record and the summary begin, and how the summary ends, as ripgrep writes them.
-const MATCH = '{"type":"match"', SUMMARY = '{"data":', SUMMARY_END = '"type":"summary"}';
+// How a match record begins, and what the summary says it is. Ripgrep does not always write
+// the summary the same way: some versions put its type first, others put it last. It is the
+// record that says it is a summary, and not where in the line it is written.
+const MATCH = '{"type":"match"', SUMMARY = '"type":"summary"';
 const flat = (s) => s.replace(/[\t\r\n]/g, " ");
 
 // ripgrep's answer as { files: [{ path, matches }], count, capped }. `path` is under the folder
@@ -108,10 +110,17 @@ export function parse(out, fallback = null, most = MOST) {
     // A line cut short: the output was.
     if (nl < 0) break;
     if (!out.startsWith(MATCH, at)) {
-      if (out.startsWith(SUMMARY, at) && out.slice(nl - SUMMARY_END.length, nl) === SUMMARY_END) {
-        whole = true;
-        // What ripgrep counted of the files it could not read, when it says it (some versions do).
-        try { const s = JSON.parse(out.slice(at, nl))?.data?.stats?.io_error; if (typeof s === "number") errors += s; } catch { }
+      const line = out.slice(at, nl);
+      if (line.includes(SUMMARY)) {
+        try {
+          const s = JSON.parse(line);
+          // A line cut short is not a summary: it says nothing about the whole answer.
+          if (s?.type === "summary") {
+            whole = true;
+            // What ripgrep counted of the files it could not read, when it says it (some versions do).
+            const e = s?.data?.stats?.io_error; if (typeof e === "number") errors += e;
+          }
+        } catch { }
       }
       at = nl + 1;
       continue;

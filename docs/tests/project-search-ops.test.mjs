@@ -28,7 +28,28 @@ test("a search finds what is there", async () => {
   const got = await ask(dir, {});
   assert.equal(got.count, 1);
   assert.equal(got.errors, 0);
+  assert.equal(got.capped, false, "the search is whole: ripgrep's summary says so");
   assert.deepEqual(Array.from(got.files, (f) => f.path), ["a.txt"]);
+});
+
+test("a search is whole, whichever way ripgrep writes its summary", async () => {
+  const dir = scratch("search");
+  writeFileSync(join(dir, "a.txt"), "hello there\n");
+  // Ripgrep before 16 wrote the summary with the type first, the newer ones with the data
+  // first. It is the summary either way: a search that has one is not cut short.
+  const fake = scratch("fake");
+  writeFileSync(join(fake, "rg"), `#!/bin/sh
+printf '%s\\n' '{"type":"match","data":{"path":{"text":"./a.txt"},"lines":{"text":"hello there\\n"},"line_number":1,"submatches":[{"match":{"text":"hello"},"start":0,"end":5}]}}'
+printf '%s\\n' '{"type":"summary","data":{"stats":{}}}'
+exit 0
+`);
+  chmodSync(join(fake, "rg"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${fake}:${path}`;
+  let got;
+  try { got = await ask(dir, {}); } finally { process.env.PATH = path; }
+  assert.equal(got.count, 1);
+  assert.equal(got.capped, false, "the summary says the answer is whole");
 });
 
 test("a search that finds nothing is not an error", async () => {

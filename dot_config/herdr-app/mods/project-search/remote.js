@@ -40,8 +40,8 @@
 // says so. The lock is named after the file itself -- the folder it is in, the way it was
 // spelled, put in one shape -- so that two spellings of one file take one lock.
 //
-// The copy that takes the place of the file keeps what the file had: its mode, its owner,
-// its times and its extended attributes (the capabilities of a program, for one). When they
+// The copy that takes the place of the file keeps what the file had: its mode, its owner and
+// its extended attributes (the capabilities of a program, for one). When they
 // cannot be kept -- a file of another account, for instance -- the save is not made: a file
 // whose permissions changed under the one who saved it is worse than a file that was not saved.
 //

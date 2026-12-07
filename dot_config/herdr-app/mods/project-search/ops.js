@@ -58,7 +58,7 @@ export function take(panel) {
 // lost, and a search that failed is not to look like one that found nothing. 1: it found
 // nothing, 141: it was cut short (it had nowhere to write). Any other number: it failed.
 const FIND = `umask 077; command -v rg >/dev/null 2>&1 || exit 127; n=$1; c=$2; t=$3; p=$4; shift 4; d=$(mktemp -d "\${TMPDIR:-/tmp}/herdr-project-search.$t.XXXXXX") || exit 1; f=$d/pid; s=$d/status; echo $$ > "$f"; { rg "$@"; echo $? > "$s"; } | LC_ALL=C awk -v n="$n" "$p" | head -c "$c"; code=$(cat "$s" 2>/dev/null); rm -rf -- "$d"; case "$code" in ""|0|1|141) exit 0;; *) exit "$code";; esac`;
-const KEEP = 'index($0, "{\\"type\\":\\"match\\"") == 1 { if (++k > n) exit; print; next } index($0, "{\\"data\\":") == 1 { print }';
+const KEEP = 'index($0, "{\\"type\\":\\"match\\"") == 1 { if (++k > n) exit; print; next } index($0, "\\"type\\":\\"summary\\"") { print }';
 // Ends the search whose token is $1: ripgrep and the rest of its pipeline, its shell's
 // children. Only a folder of our own is looked at: a search already over has none, and nothing
 // happens. What is in it goes with it: nothing of another account is ever touched.

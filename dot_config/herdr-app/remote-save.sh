@@ -18,8 +18,9 @@
 # of a private file is not readable by another account, even for the time the save takes.
 #
 # A file that is a link to another file is written through the link: the link stays a link and
-# the file it points at is the one that is written. The mode, the owner, the times and the
-# extended attributes of that file (the capabilities of a program, for one) are kept; what
+# the file it points at is the one that is written. The mode, the owner and the extended
+# attributes of that file (the capabilities of a program, for one) are kept; its time is the
+# time of the save. What
 # pointed at it (a hard link) does not follow it to the new file: after the write the new file
 # is a file of its own, and the other name still points at the old one.
 #
@@ -206,8 +207,8 @@ part|done)
   if [ -e "$side/orig" ]; then
     # It was there when it was read: it must be the same now, byte for byte.
     if [ -d "$dst" ]; then cleanup; exit 17; fi
-    # The copy that takes the place of the file keeps what the file had: its mode, its owner,
-    # its times and its extended attributes (the capabilities of a program, for one). When
+    # The copy that takes the place of the file keeps what the file had: its mode, its owner
+    # and its extended attributes (the capabilities of a program, for one). When
     # they cannot be kept, the save is not made: the file stays as it is, with what it had.
     if ! cp --preserve=all -- "$dst" "$side/stage" 2>/dev/null; then
       cleanup

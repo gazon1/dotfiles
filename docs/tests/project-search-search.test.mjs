@@ -77,6 +77,22 @@ test("a result that was cut short says so", () => {
   assert.equal(parse(out).capped, true);
 });
 
+test("the summary is read, whichever way ripgrep writes it", () => {
+  const one = match("./a.txt", 1, "one\n", 0, 3, "one");
+  // Ripgrep 16 writes the summary with the data first, the older ones with the type first.
+  // It is the summary either way, and a search that has one is whole.
+  const old = JSON.stringify({ type: "summary", data: { stats: {} } });
+  const out = JSON.stringify(one) + "\n" + old + "\n";
+  assert.equal(parse(out).capped, false, "the summary says the answer is whole");
+  assert.equal(parse(out).count, 1);
+});
+
+test("a summary that was cut short says nothing", () => {
+  // The output was cut in the middle of the summary: it says nothing about the whole answer.
+  const out = JSON.stringify(match("./a.txt", 1, "one\n", 0, 3, "one")) + "\n" + '{"data":{"stats":{}},"typ';
+  assert.equal(parse(out).capped, true);
+});
+
 test("a match in a file that is not UTF-8 is not lost quietly", () => {
   // A path or a line that is not UTF-8 comes as bytes: there is no text to show, and no
   // place to replace it. The match is counted, so that the list is not passed off as
