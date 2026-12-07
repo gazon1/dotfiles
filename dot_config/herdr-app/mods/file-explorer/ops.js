@@ -70,13 +70,14 @@ export function nameError(name) {
 // is only there for the message. Only a change of case ($3) may find its target there, and
 // only as the same file (`-ef`), which is what it finds where names ignore case: that one is
 // moved aside and linked to its own name, so the name is claimed there too.
-// A folder, or a move to another disk, cannot be linked: it is moved with `mv -n`, which does
-// not overwrite either. What was moved is checked at the end, not the exit code: the file must
-// be there and the source must be gone (19). A folder that takes the name in between takes the
-// file inside it, under its old name; that file is the one that was moved (the same number),
-// so it is put back where it came from: the file is never left inside the folder. Where names
-// ignore case, the old name and the new one are the same name, and a folder that takes it
-// takes both: the file then comes out of it into a folder of its own and says where it is.
+// A folder, or a move to another disk, cannot be linked: it is moved aside under a name of its
+// own, and that name is claimed with `mv -n`, which does not overwrite either. What was moved
+// is checked at the end, not the exit code: the file must be there and the source must be gone
+// (19). A folder that takes the name in between takes the file with it, under the name of its
+// own: it comes out again and goes back where it came from, so a file is never left inside the
+// folder that took its name. Where names ignore case, the old name and the new one are the
+// same name, and a folder that takes it takes both: the file then comes out of it into a
+// folder of its own and says where it is.
 const MOVE = [
   'src=$1; dst=$2; mode=$3',
   'name=${src##*/}',
@@ -93,12 +94,10 @@ const MOVE = [
   'take() { if ours "$1"; then rm -f -- "$1"; fi; }',
   '# A file that is inside a folder that took the name comes out of it, where it is told.',
   'get() { if ours "$1"; then mv -n -- "$1" "$2" 2>/dev/null; fi; }',
-  '# A folder cannot be linked, and a move to another disk cannot: those go with `mv -n`, which',
-  '# does not overwrite either. A file is.',
-  'folder=0; [ -d "$src" ] && [ ! -L "$src" ] && folder=1',
+  '# Only a change of case may find its target where it is: where names ignore case, the old',
+  '# name and the new one are the same name, and it is the same file (`-ef`). It is moved aside',
+  '# and linked to its own name, so that the name is claimed there too.',
   'if [ "$mode" = case ] && [ "$src" -ef "$dst" ]; then',
-  '  # A change of case: the file is moved aside and linked to its own name, so that the name is',
-  '  # claimed there too, where names ignore case.',
   '  dir=${dst%/*}',
   '  [ "$dir" = "$dst" ] && dir=.',
   '  side=$(mktemp -d "$dir/.herdr-move-XXXXXX") || exit 19',
@@ -125,6 +124,8 @@ const MOVE = [
   '  exit 0',
   'fi',
   'if ln -- "$src" "$dst" 2>/dev/null; then',
+  '  # A file is claimed with a link: the link fails when the name is taken, so a name that',
+  '  # appears between the check and the move is not overwritten.',
   '  if ours "$dst"; then',
   '    rm -- "$src" || { rm -f -- "$dst"; exit 19; }',
   '  else',
@@ -133,24 +134,41 @@ const MOVE = [
   '    exit 17',
   '  fi',
   'else',
-  '  if [ -e "$dst" ] || [ -L "$dst" ]; then exit 17; fi',
-  '  mv -n -- "$src" "$dst" || exit 19',
-  '  if [ -e "$src" ] || [ -L "$src" ]; then',
-  '    if [ -e "$dst" ] || [ -L "$dst" ]; then exit 17; fi',
+  '  # A folder cannot be linked, and a move to another disk cannot: the file is moved aside',
+  '  # under a name of its own, and that name is claimed with `mv -n`, which does not overwrite',
+  '  # either. A folder that takes the name in between takes the file with it, under the name of',
+  '  # its own: it comes out again and goes back where it came from, so the file is never left',
+  '  # inside the folder that took the name.',
+  '  dir=${dst%/*}; [ "$dir" = "$dst" ] && dir=.',
+  '  side=$(mktemp -d "$dir/.herdr-move-XXXXXX") || exit 19',
+  '  tag=${side##*.herdr-move-}',
+  '  hname=herdr-move-$tag',
+  '  held=$side/$hname',
+  '  mv -- "$src" "$held" || { rm -rf -- "$side"; exit 19; }',
+  '  if [ -e "$held/$name" ] && ours "$held/$name"; then',
+  '    # A folder took the name of its own: the file is inside it. It comes out, or it says',
+  '    # where it is.',
+  '    if mv -n -- "$held/$name" "$src" 2>/dev/null && [ ! -e "$held/$name" ] && [ ! -L "$held/$name" ]; then',
+  '      rm -rf -- "$side"; exit 19',
+  '    fi',
+  '    echo "The file is now at $held/$name" >&2',
   '    exit 19',
   '  fi',
-  '  # A folder took the name in between: the file is inside it, under its old name. It goes back',
-  '  # where it came from, unless that name is a folder\'s now too.',
-  '  if [ -d "$dst" ] && [ "$folder" = 0 ]; then',
-  '    if [ ! -d "$src" ]; then get "$dst/$name" "$src"; fi',
-  '    if [ -e "$dst/$name" ]; then echo "The file is now at $dst/$name" >&2; fi',
+  '  mv -n -- "$held" "$dst" 2>/dev/null',
+  '  if [ -e "$dst/$hname" ] || [ -L "$dst/$hname" ]; then',
+  '    # A folder took the name: the file is inside it, under the name of its own. It comes out.',
+  '    mv -n -- "$dst/$hname" "$held" 2>/dev/null',
+  '  fi',
+  '  if [ -e "$held" ] || [ -L "$held" ]; then',
+  '    # The name was taken in between: the file goes back where it came from.',
+  '    if [ -e "$dst" ] || [ -L "$dst" ]; then why=17; else why=19; fi',
+  '    if mv -n -- "$held" "$src" 2>/dev/null && [ ! -e "$held" ] && [ ! -L "$held" ]; then',
+  '      rm -rf -- "$side"; exit $why',
+  '    fi',
+  '    echo "The file is now at $held" >&2',
   '    exit 19',
   '  fi',
-  '  if ours "$dst/$name"; then',
-  '    if [ ! -d "$src" ]; then get "$dst/$name" "$src"; fi',
-  '    if [ -e "$dst/$name" ]; then echo "The file is now at $dst/$name" >&2; fi',
-  '    exit 19',
-  '  fi',
+  '  rm -rf -- "$side"',
   'fi',
   '[ -e "$dst" ] || [ -L "$dst" ] || exit 19',
   'exit 0',

@@ -168,6 +168,58 @@ exec /bin/mv "$@"
   assert.equal(read(where), "hello");
 });
 
+test("a folder that takes the name in between does not swallow the folder", async () => {
+  // A folder cannot be linked, so it is moved aside under a name of its own and that name is
+  // claimed. A folder that takes the name in between takes the moved folder with it: the
+  // move fails, the folder comes out again and goes back where it came from, and nothing of
+  // ours is left inside it.
+  const dir = scratch("explorer");
+  mkdirSync(join(dir, "one"));
+  write(join(dir, "one", "f.txt"), "x");
+  const fake = scratch("fake");
+  write(join(fake, "mv"), `#!/bin/sh
+for a in "$@"; do last=$a; done
+if [ "$last" = "${join(dir, "two")}" ]; then mkdir -p "$last"; fi
+exec /bin/mv "$@"
+`);
+  chmodSync(join(fake, "mv"), 0o755);
+  path = `${fake}:${process.env.PATH}`;
+  let done;
+  try { done = await moved(dir, "one", "two"); }
+  finally { path = process.env.PATH; }
+  assert.match(done.error ?? "", /already exists/);
+  // The folder is where it was, with what is in it.
+  assert.equal(read(join(dir, "one", "f.txt")), "x");
+  // The folder that took the name holds nothing of ours.
+  assert.deepEqual(readdirSync(join(dir, "two")), []);
+  // Nothing is left behind.
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr-move-")), []);
+});
+
+test("a file that takes the name in between does not swallow the file", async () => {
+  // The same, for a file that cannot be linked (another disk): the file comes out of the
+  // folder that took its name and goes back where it came from.
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "SOURCE");
+  const fake = scratch("fake");
+  write(join(fake, "ln"), "#!/bin/sh\nexit 1\n");
+  write(join(fake, "mv"), `#!/bin/sh
+for a in "$@"; do last=$a; done
+if [ "$last" = "${join(dir, "b.txt")}" ]; then mkdir -p "$last"; fi
+exec /bin/mv "$@"
+`);
+  chmodSync(join(fake, "ln"), 0o755);
+  chmodSync(join(fake, "mv"), 0o755);
+  path = `${fake}:${process.env.PATH}`;
+  let done;
+  try { done = await moved(dir, "a.txt", "b.txt"); }
+  finally { path = process.env.PATH; }
+  assert.match(done.error ?? "", /already exists/);
+  assert.equal(read(join(dir, "a.txt")), "SOURCE");
+  assert.deepEqual(readdirSync(join(dir, "b.txt")), []);
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr-move-")), []);
+});
+
 test("a folder is moved, and what is in it goes with it", async () => {
   const dir = scratch("explorer");
   mkdirSync(join(dir, "one"));
