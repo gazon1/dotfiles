@@ -59,3 +59,14 @@ test("a folder that cannot be read is said, and what was found is still found", 
     assert.ok(got.errors > 0, "the folder that could not be read should be said");
   } finally { chmodSync(join(dir, "locked"), 0o755); }
 });
+
+test("a search with more matches than are asked for is cut short, and says so", async () => {
+  const dir = scratch("search");
+  // Five files of five hundred matches each: more than the search asks for.
+  for (let f = 0; f < 5; f++) {
+    writeFileSync(join(dir, `f${f}.txt`), Array.from({ length: 500 }, (_, i) => `hello ${i}`).join("\n") + "\n");
+  }
+  const got = await ask(dir, {});
+  assert.equal(got.count, 2000);
+  assert.equal(got.capped, true);
+});

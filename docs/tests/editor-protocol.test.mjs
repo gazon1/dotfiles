@@ -62,3 +62,24 @@ test("the tools ask the one editor the same way", () => {
     }
   }
 });
+
+test("the three tools ask the editor for a file and for the machine it is on", () => {
+  for (const mod of ["file-explorer", "project-search", "go-to-file"]) {
+    const source = read(`../../dot_config/herdr-app/mods/${mod}/main.js`);
+    // The Search and Go to File leave the request themselves; the Explorer asks through the
+    // operations of its mod, which leave the very same request.
+    const at = Math.max(source.indexOf("setShared(`${EDITOR}.open`"), source.indexOf("openPane(EDITOR"));
+    assert.ok(at >= 0, `${mod} does not ask the editor to open a file`);
+    const near = source.slice(at, at + 300);
+    assert.ok(near.includes("path:"), `${mod} does not say what file to open`);
+    assert.ok(near.includes("on:"), `${mod} does not say what machine the file is on`);
+  }
+});
+
+test("the editor saves a file on another machine through the save of the protocol", () => {
+  const editor = read("../../dot_config/herdr-app/mods/file-editor/main.js");
+  // A file on this machine is saved by the app; a file on another machine is saved by the
+  // script of the protocol, which is the same one the search uses.
+  assert.ok(editor.includes("writeTextFile(d.path, text, d.base)"), "the editor does not save a file of this machine through the app");
+  assert.ok(editor.includes("remote.write(d.path, d.on, text, d.base)"), "the editor does not save a file of another machine through the protocol");
+});

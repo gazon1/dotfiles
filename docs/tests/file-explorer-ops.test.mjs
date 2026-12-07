@@ -327,6 +327,71 @@ test("a name that is taken in between is not overwritten", async () => {
   assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
 });
 
+test("a link that takes the name in between is not written through", async () => {
+  const dir = scratch("explorer");
+  const outside = scratch("outside");
+  const secret = join(outside, "secret.txt");
+  write(secret, "SECRET");
+  write(join(dir, "a.txt"), "SOURCE");
+  // Another program puts a link where the copy is to be, in the instant between the copy of
+  // the file and the claim of the name. The file the link points at is not the copy's, and
+  // the link is not ours to take away.
+  const tools = scratch("fake");
+  fake(tools, "ln", [
+    "#!/bin/sh",
+    'home=$(dirname "$0")',
+    'for a in "$@"; do last=$a; done',
+    'if [ ! -e "$home/.used" ]; then',
+    '  touch "$home/.used"',
+    `  /bin/ln -s "${secret}" "$last"`,
+    "  exit 1",
+    "fi",
+    'exec /bin/ln "$@"',
+  ]);
+  path = tools + ":" + process.env.PATH;
+  let done;
+  try { done = await perform({ op: "copy", root: dir, on: null, from: "a.txt", dir: false }); }
+  finally { path = process.env.PATH; }
+  assert.equal(done.name, "a copy 2.txt");
+  // The file the link points at is not written, and the link is left as it was found.
+  assert.equal(read(secret), "SECRET");
+  assert.equal(readlinkSync(join(dir, "a copy.txt")), secret);
+  assert.equal(read(join(dir, "a copy 2.txt")), "SOURCE");
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
+});
+
+test("a move does not write through a link that takes the name in between", async () => {
+  const dir = scratch("explorer");
+  const outside = scratch("outside");
+  const secret = join(outside, "secret.txt");
+  write(secret, "SECRET");
+  write(join(dir, "a.txt"), "SOURCE");
+  // Another program puts a link where the file is to be moved, in the instant between the
+  // claim of the name and the move. The file the link points at is not ours, and the link
+  // is not ours to take away: the move goes back where it came from.
+  const tools = scratch("fake");
+  fake(tools, "ln", [
+    "#!/bin/sh",
+    'home=$(dirname "$0")',
+    'for a in "$@"; do last=$a; done',
+    'if [ ! -e "$home/.used" ]; then',
+    '  touch "$home/.used"',
+    `  /bin/ln -s "${secret}" "$last"`,
+    "  exit 1",
+    "fi",
+    'exec /bin/ln "$@"',
+  ]);
+  path = tools + ":" + process.env.PATH;
+  let done;
+  try { done = await moved(dir, "a.txt", "b.txt"); }
+  finally { path = process.env.PATH; }
+  assert.match(done.error ?? "", /already exists/);
+  assert.equal(read(secret), "SECRET");
+  assert.equal(readlinkSync(join(dir, "b.txt")), secret);
+  assert.equal(read(join(dir, "a.txt")), "SOURCE");
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
+});
+
 test("a folder that takes the name in between does not swallow the copy", async () => {
   const dir = scratch("explorer");
   write(join(dir, "a.txt"), "SOURCE");
@@ -412,4 +477,17 @@ test("a folder is not copied into itself", async () => {
   const script = ran.at(-1)[1];
   const into = sh(script, [join(dir, "one"), join(dir, "one", "inner"), "one", "", "1"]);
   assert.equal(into.code, 22);
+});
+
+test("a file whose name has spaces and a line break in it is moved and copied", async () => {
+  const dir = scratch("explorer");
+  const name = "a file with spaces\nand a break.txt";
+  write(join(dir, name), "hello");
+  const done = await moved(dir, name, "b.txt");
+  assert.deepEqual({ ...done }, {});
+  assert.equal(read(join(dir, "b.txt")), "hello");
+  const copy = await perform({ op: "copy", root: dir, on: null, from: "b.txt", dir: false });
+  assert.equal(copy.name, "b copy.txt");
+  assert.equal(read(join(dir, "b copy.txt")), "hello");
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
 });

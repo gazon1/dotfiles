@@ -35,6 +35,24 @@
 # atomic, so two saves cannot both take it. The number of the save that holds it is written
 # in the folder: a lock whose save is gone is taken again, and a lock whose save is still
 # running is never taken away from it, however long that save takes.
+# What this protocol promises, and what it does not:
+#
+#   Promised: the file is written as a whole or not at all (the text takes its place in one
+#   rename); a file that is no longer what was read is not written over (the save is stale);
+#   the mode and the owner of the file are kept, or the save is not made at all; a link stays
+#   a link and the file it points at is the one that is written; two saves of this protocol
+#   at once: one is written, the other is stale; what the save makes is private, and nothing
+#   of it is left beside the file when the save ends.
+#
+#   Not promised: this is not a compare-and-swap against every other program. A program that
+#   writes the file in the very instant of the rename is held by nothing: the file is
+#   compared with what was read again, right before the rename, so that window is one
+#   instruction long. The lock binds the saves that follow this protocol, and nothing else.
+#
+#   When the machine goes away, the save cannot be finished: the file is not written, and what
+#   the save made stays on that machine -- its own folder beside the file, private, holding a
+#   copy of the file as it was read and the text of the save. It is not in the way of the next
+#   save, and nothing else is ever removed by it.
 # Nothing this script makes is for another account to read.
 umask 077
 
@@ -53,12 +71,11 @@ resolve() {
   printf %s "$p"
 }
 
-# The folder of a save: ours, in the folder of the file, made for this save alone. The name of
-# it is one nobody else can guess, and it is not a link and not another account's, so that what
-# is in it is only ever read by us.
-side_ok() {
+# The folder of a save: ours, of this account, a folder of its own, and not a link, so that
+# what is in it is only ever read by us. The name of it is one nobody else can guess.
+side_ours() {
   case $side in
-    "$d"/.herdr-save-*) ;;
+    */.herdr-save-*) ;;
     *) return 1 ;;
   esac
   [ -d "$side" ] && [ ! -L "$side" ] || return 1
@@ -98,17 +115,32 @@ look)
   printf '%s\n' "$side"
   if [ -e "$dst" ]; then
     cat -- "$dst" > "$side/orig" || { cleanup; exit 1; }
-    printf 'present %s\n' "$dst"
+    # The file that is written is kept in the folder of the save: when the file is a link, it
+    # is the file the link points at, and it is the same whatever the name holds. A name can
+    # hold anything, so it is not sent as a line of text.
+    printf %s "$dst" > "$side/target" || { cleanup; exit 1; }
+    printf 'present\n'
     cat -- "$side/orig"
   else
-    printf 'absent %s\n' "$dst"
+    printf 'absent\n'
   fi ;;
 part|done)
   dst=$2
-  if [ -L "$dst" ]; then dst=$(resolve "$dst") || exit 1; fi
-  d=$(dirname "$dst")
   side=$4
-  side_ok || exit 1
+  # The folder of the save is ours before anything in it is read.
+  side_ours || exit 1
+  # The file that is written is the one the save looked at: it is kept in the folder of the
+  # save, so that a link put in place of the file in the meantime does not take the text
+  # somewhere else.
+  if [ -e "$side/target" ]; then
+    t=$(cat -- "$side/target"; printf .)
+    dst=${t%.}
+  elif [ -L "$dst" ]; then
+    dst=$(resolve "$dst") || exit 1
+  fi
+  d=$(dirname "$dst")
+  # And it is in the folder of the file that is written: it is this save's folder.
+  case $side in "$d"/.herdr-save-*) ;; *) exit 1 ;; esac
   trap 'cleanup; exit 130' INT TERM HUP
   # The text of the save is written in a file of our own, made for this save: it is created and
   # never opened again by anybody else, and a link in place of it is never written through.
@@ -214,5 +246,9 @@ drop)
   if [ -L "$dst" ]; then dst=$(resolve "$dst") || dst=$2; fi
   d=$(dirname "$dst")
   side=$4
-  if [ -n "$side" ]; then side_ok && rm -rf -- "$side"; fi ;;
+  if [ -n "$side" ]; then
+    side_ours || exit 0
+    case $side in "$d"/.herdr-save-*) ;; *) exit 0 ;; esac
+    rm -rf -- "$side"
+  fi ;;
 esac

@@ -27,7 +27,7 @@ describe(title, () => {
       if (cmd !== "sh") return Promise.resolve({ code: 127, stdout: "", stderr: `${cmd} is not here` });
       const asked = args.slice(3);
       onTheWay?.(asked);
-      if (broken === asked[0]) return Promise.reject(new Error("the machine went away"));
+      if (broken === "*" || (broken instanceof Set && broken.has(asked[0]))) return Promise.reject(new Error("the machine went away"));
       const done = sh(args[1], asked, { env: { ...process.env, PATH: path } });
       return Promise.resolve(done);
     },
@@ -130,11 +130,38 @@ describe(title, () => {
     const file = join(dir, "a.txt");
     write_(file, "old");
     // The machine goes away in the middle of the save.
-    broken = "done";
+    broken = new Set(["done"]);
     try {
       await assert.rejects(() => write(file, null, "new", "old"), /went away/);
     } finally { broken = null; }
     assert.equal(read(file), "old");
+    assert.deepEqual(leftovers(dir), []);
+  });
+
+  it("the machine goes away for good: the file is as it was, and the next save writes it", async () => {
+    const dir = scratch("remote");
+    const file = join(dir, "a.txt");
+    write_(file, "old");
+    // The machine goes away after the file was read, and stays away: the save cannot be
+    // finished, and the file is not written.
+    broken = new Set(["done", "drop"]);
+    try {
+      await assert.rejects(() => write(file, null, "new", "old"), /went away/);
+    } finally { broken = null; }
+    assert.equal(read(file), "old");
+    // What the save left behind is its own folder, and it is for nobody else to read.
+    for (const name of leftovers(dir)) assert.equal(statSync(join(dir, name)).mode & 0o777, 0o700);
+    // The next save is not in the way of it, and writes the file.
+    await write(file, null, "newer", "old");
+    assert.equal(read(file), "newer");
+  });
+
+  it("a file whose name has spaces and a line break in it is written", async () => {
+    const dir = scratch("remote");
+    const file = join(dir, "a file with spaces\nand a break.txt");
+    write_(file, "old");
+    await write(file, null, "new", "old");
+    assert.equal(read(file), "new");
     assert.deepEqual(leftovers(dir), []);
   });
 

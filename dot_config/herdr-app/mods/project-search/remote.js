@@ -45,6 +45,30 @@
 // The copy that takes the place of the file keeps its mode and its owner. When they cannot be
 // kept -- a file of another account, for instance -- the save is not made: a file whose
 // permissions changed under the one who saved it is worse than a file that was not saved.
+//
+// What this protocol promises, and what it does not:
+//
+//   Promised: the file is written as a whole or not at all -- the text takes its place in one
+//   rename, so the file is never half written; a file that is no longer what was read is not
+//   written over (the save is stale, and says so); the mode and the owner of the file are
+//   kept, or the save is not made at all; a link stays a link and the file it points at is
+//   the one that is written; two saves of this protocol at the same time: one is written and
+//   the other is stale; what a save makes is private (a folder of mode 700, with files of
+//   mode 600, under a name that cannot be guessed), and nothing of it is left beside the file
+//   when the save ends.
+//
+//   Not promised: this is not a compare-and-swap against every other program. A program that
+//   writes the file in the very instant of the rename is held by nothing: the file is
+//   compared with what was read again, right before the rename, so that window is one
+//   instruction long. The lock binds the saves that follow this protocol, and nothing else.
+//
+//   When the machine goes away, or the editor is closed before the save is finished, the save
+//   cannot be completed: the file is not written (none of the new text ever reaches it), and
+//   what the save made stays on that machine -- its own folder beside the file, private,
+//   holding a copy of the file as it was read and the text of the save. It is not in the way
+//   of the next save, and nothing else is ever removed by it. Reopening the editor and saving
+//   again compares the file with the text that was read then: a file that changed in the
+//   meantime makes that save stale, and the editor asks what to do.
 
 import { appHome, exec, readTextFile } from "herdr";
 
@@ -107,22 +131,22 @@ export async function write(path, on, text, expected) {
   const br = rest.indexOf("\n");
   const head = (br < 0 ? rest : rest.slice(0, br)).trim();
   const body = br < 0 ? "" : rest.slice(br + 1);
-  const at = head.indexOf(" ");
-  const kind = at < 0 ? head : head.slice(0, at);
-  // Where the text goes: the file, or the file it is a link to.
-  const target = at < 0 ? path : head.slice(at + 1);
+  // What the save found: the file, or no file. The path of the file that is written is kept
+  // by the script itself, in the folder of the save: a name can hold anything, and a line of
+  // text cannot.
+  const kind = head;
   // The file is not what was expected: it is stale, and nothing of this save is left behind.
   if (kind === "absent" ? expected !== null : expected === null || body !== expected) {
-    await drop(on, target, id, side);
+    await drop(on, path, id, side);
     throw new Stale();
   }
   const parts = pieces(text);
   for (let i = 0; i < parts.length; i++) {
     const last = i === parts.length - 1;
     let r;
-    try { r = await run(on, last ? "done" : "part", target, id, side, parts[i], i === 0 ? "1" : "0"); }
-    catch (e) { await drop(on, target, id, side); throw e; }
-    if (r.code === 17) { await drop(on, target, id, side); throw new Stale(); }
-    if (r.code !== 0) { await drop(on, target, id, side); throw new Error(r.stderr.trim() || "The file can't be written"); }
+    try { r = await run(on, last ? "done" : "part", path, id, side, parts[i], i === 0 ? "1" : "0"); }
+    catch (e) { await drop(on, path, id, side); throw e; }
+    if (r.code === 17) { await drop(on, path, id, side); throw new Stale(); }
+    if (r.code !== 0) { await drop(on, path, id, side); throw new Error(r.stderr.trim() || "The file can't be written"); }
   }
 }
