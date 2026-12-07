@@ -65,6 +65,24 @@ test("the merged pull request of a branch is the one of the commit the branch is
   assert.equal(hub.mergedOf(merged, "other", "abc"), null);
 });
 
+test("a pull request with conflicts says so, and a clean one does not", () => {
+  const prEntry = functionsFrom(hubURL, { exec }, ["prEntry"]).prEntry;
+  assert.equal(prEntry({ number: 7, mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }).conflict, true);
+  assert.equal(prEntry({ number: 7, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" }).conflict, false);
+  // GitHub is still computing it: that is not a conflict.
+  assert.equal(prEntry({ number: 7, mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" }).conflict, false);
+});
+
+test("the pull requests are asked for their merge state", async () => {
+  const calls = [];
+  const exec = async (cmd, args) => { calls.push(args); return { code: 0, stdout: "[]", stderr: "" }; };
+  const hub = functionsFrom(hubURL, { exec }, ["read"]);
+  await hub.read("/repo", null);
+  const asked = calls.find(args => args[0] === "pr")?.join(",") ?? "";
+  assert.ok(asked.includes("mergeable"), asked);
+  assert.ok(asked.includes("mergeStateStatus"), asked);
+});
+
 test("the merged pull request of a branch is asked for that branch alone", async () => {
   ghCalls.length = 0;
   const list = await hub.mergedOfBranch("/repo", null, "feature/x");

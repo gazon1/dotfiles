@@ -1734,6 +1734,12 @@ export default class GitPanel extends View {
           .child(div().font_medium().child(`#${pr.number}`))
           .child(svg(ICON("open")).size(10).flex_none()))
         .when(Boolean(pr.draft), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("draft")))
+        // The pull request cannot be merged as it is: GitHub has conflicts with the branch it
+        // is compared against.
+        .when(pr.conflict, (el) => el.child(div().id("git-pr-conflict").flex_none.px(5).h(16).flex().items_center().rounded(4)
+          .bg(t.ansi1 + "22").text_size(10.5).text_color(t.ansi1)
+          .tooltip("This pull request has conflicts with the branch it is compared against")
+          .child("conflicts")))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(pr.title ?? ""))
         .child(h_flex().id("git-checks").flex_none().h(20).px(4).gap(4).items_center().rounded(5)
           .when(jobs.length > 0, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(open ? "Hide the checks" : "Show every check")
