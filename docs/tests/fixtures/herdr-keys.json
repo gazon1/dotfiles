@@ -1,0 +1,602 @@
+[
+  {
+    "section": "global",
+    "keys": "alt-1",
+    "action": "space.select:1"
+  },
+  {
+    "section": "global",
+    "keys": "alt-2",
+    "action": "space.select:2"
+  },
+  {
+    "section": "global",
+    "keys": "alt-3",
+    "action": "space.select:3"
+  },
+  {
+    "section": "global",
+    "keys": "alt-4",
+    "action": "space.select:4"
+  },
+  {
+    "section": "global",
+    "keys": "alt-5",
+    "action": "space.select:5"
+  },
+  {
+    "section": "global",
+    "keys": "alt-6",
+    "action": "space.select:6"
+  },
+  {
+    "section": "global",
+    "keys": "alt-7",
+    "action": "space.select:7"
+  },
+  {
+    "section": "global",
+    "keys": "alt-8",
+    "action": "space.select:8"
+  },
+  {
+    "section": "global",
+    "keys": "alt-9",
+    "action": "space.select:9"
+  },
+  {
+    "section": "global",
+    "keys": "alt-[",
+    "action": "tab.prev"
+  },
+  {
+    "section": "global",
+    "keys": "alt-]",
+    "action": "tab.next"
+  },
+  {
+    "section": "global",
+    "keys": "alt-down",
+    "action": "agent.next"
+  },
+  {
+    "section": "global",
+    "keys": "alt-h",
+    "action": "pane.go:left"
+  },
+  {
+    "section": "global",
+    "keys": "alt-j",
+    "action": "pane.go:down"
+  },
+  {
+    "section": "global",
+    "keys": "alt-k",
+    "action": "pane.go:up"
+  },
+  {
+    "section": "global",
+    "keys": "alt-l",
+    "action": "pane.go:right"
+  },
+  {
+    "section": "global",
+    "keys": "alt-left",
+    "action": "pane.go:left"
+  },
+  {
+    "section": "global",
+    "keys": "alt-right",
+    "action": "pane.go:right"
+  },
+  {
+    "section": "global",
+    "keys": "alt-shift-h",
+    "action": "pane.swap:left"
+  },
+  {
+    "section": "global",
+    "keys": "alt-shift-j",
+    "action": "pane.swap:down"
+  },
+  {
+    "section": "global",
+    "keys": "alt-shift-k",
+    "action": "pane.swap:up"
+  },
+  {
+    "section": "global",
+    "keys": "alt-shift-l",
+    "action": "pane.swap:right"
+  },
+  {
+    "section": "global",
+    "keys": "alt-shift-p",
+    "action": "mod.open:pkg"
+  },
+  {
+    "section": "global",
+    "keys": "alt-up",
+    "action": "agent.prev"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-+",
+    "action": "app.zoom_in"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-,",
+    "action": "app.settings"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl--",
+    "action": "app.zoom_out"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-0",
+    "action": "app.zoom_reset"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-1",
+    "action": "tab.select:1"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-2",
+    "action": "tab.select:2"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-3",
+    "action": "tab.select:3"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-4",
+    "action": "tab.select:4"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-5",
+    "action": "tab.select:5"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-6",
+    "action": "tab.select:6"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-7",
+    "action": "tab.select:7"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-8",
+    "action": "tab.select:8"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-9",
+    "action": "tab.select:9"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-=",
+    "action": "app.zoom_in"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-?",
+    "action": "app.help"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-alt-f",
+    "action": "project-search.toggle"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-alt-o",
+    "action": "mod.open:go-to-file"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-alt-shift-escape",
+    "action": "app.reset"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-alt-z",
+    "action": "file-explorer.undo"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-pagedown",
+    "action": "tab.next"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-pageup",
+    "action": "tab.prev"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-/",
+    "action": "app.help"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-?",
+    "action": "app.help"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-b",
+    "action": "layout.toggle:sidebar"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-e",
+    "action": "pane.split:down"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-g",
+    "action": "mod.open:github"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-k",
+    "action": "mod.open:picker"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-l",
+    "action": "layout.switch"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-n",
+    "action": "space.new"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-o",
+    "action": "pane.split:right"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-p",
+    "action": "app.palette"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-pagedown",
+    "action": "space.next"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-pageup",
+    "action": "space.prev"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-t",
+    "action": "tab.new"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-tab",
+    "action": "tab.prev"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-w",
+    "action": "tab.close"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-x",
+    "action": "pane.close"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-shift-z",
+    "action": "pane.zoom"
+  },
+  {
+    "section": "global",
+    "keys": "ctrl-tab",
+    "action": "tab.next"
+  },
+  {
+    "section": "global",
+    "keys": "f2",
+    "action": "tab.rename"
+  },
+  {
+    "section": "global",
+    "keys": "f4",
+    "action": "project-search.next"
+  },
+  {
+    "section": "global",
+    "keys": "shift-f2",
+    "action": "space.rename"
+  },
+  {
+    "section": "global",
+    "keys": "shift-f4",
+    "action": "project-search.prev"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "alt-down",
+    "action": "file-editor.line-down"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "alt-f3",
+    "action": "file-editor.next-change"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "alt-shift-f3",
+    "action": "file-editor.prev-change"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "alt-up",
+    "action": "file-editor.line-up"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-/",
+    "action": "file-editor.comment"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-\\",
+    "action": "file-editor.split-right"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-alt-\\",
+    "action": "file-editor.other-side"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-alt-f",
+    "action": "file-editor.replace"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-b",
+    "action": "file-editor.bold"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-d",
+    "action": "file-editor.next-same"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-e",
+    "action": "file-editor.code"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-f",
+    "action": "file-editor.find"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-g",
+    "action": "file-editor.find-next"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-i",
+    "action": "file-editor.italic"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-k",
+    "action": "file-editor.link"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-s",
+    "action": "file-editor.save"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-shift-7",
+    "action": "file-editor.numbers"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-shift-8",
+    "action": "file-editor.bullets"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-shift-9",
+    "action": "file-editor.tasks"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-shift-d",
+    "action": "file-editor.duplicate"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-shift-g",
+    "action": "file-editor.find-prev"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-shift-v",
+    "action": "file-editor.preview"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-shift-x",
+    "action": "file-editor.strike"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "cmd-w",
+    "action": "file-editor.close"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "ctrl-alt-f",
+    "action": "file-editor.search-project"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "ctrl-shift-v",
+    "action": "file-editor.preview"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "ctrl-w",
+    "action": "file-editor.close"
+  },
+  {
+    "section": "mod:file-editor",
+    "keys": "escape",
+    "action": "file-editor.escape"
+  },
+  {
+    "section": "mod:file-editor > Input",
+    "keys": "cmd-\\",
+    "action": "file-editor.split-right"
+  },
+  {
+    "section": "mod:file-editor > Input",
+    "keys": "cmd-alt-\\",
+    "action": "file-editor.other-side"
+  },
+  {
+    "section": "mod:file-editor > Input",
+    "keys": "cmd-f",
+    "action": "file-editor.find"
+  },
+  {
+    "section": "mod:file-editor > Input",
+    "keys": "cmd-shift-v",
+    "action": "file-editor.preview"
+  },
+  {
+    "section": "mod:file-editor > Input",
+    "keys": "cmd-w",
+    "action": "file-editor.close"
+  },
+  {
+    "section": "mod:file-editor > Input",
+    "keys": "ctrl-alt-f",
+    "action": "file-editor.search-project"
+  },
+  {
+    "section": "mod:file-editor > Input",
+    "keys": "ctrl-shift-v",
+    "action": "file-editor.preview"
+  },
+  {
+    "section": "mod:file-editor > Input",
+    "keys": "ctrl-w",
+    "action": "file-editor.close"
+  },
+  {
+    "section": "mod:go-to-file > Input",
+    "keys": "down",
+    "action": "go-to-file.down"
+  },
+  {
+    "section": "mod:go-to-file > Input",
+    "keys": "up",
+    "action": "go-to-file.up"
+  },
+  {
+    "section": "mod:project-search",
+    "keys": "alt-down",
+    "action": "project-search.newer"
+  },
+  {
+    "section": "mod:project-search",
+    "keys": "alt-up",
+    "action": "project-search.older"
+  },
+  {
+    "section": "mod:project-search > Input",
+    "keys": "ctrl-alt-f",
+    "action": "project-search.toggle"
+  },
+  {
+    "section": "mod:project-search > Input",
+    "keys": "down",
+    "action": "project-search.list"
+  },
+  {
+    "section": "mod:project-search > Input",
+    "keys": "shift-tab",
+    "action": "project-search.back-tab"
+  },
+  {
+    "section": "mod:project-search > Input",
+    "keys": "tab",
+    "action": "project-search.tab"
+  },
+  {
+    "section": "terminal",
+    "keys": "ctrl-backspace",
+    "action": "send:\u0017"
+  },
+  {
+    "section": "terminal",
+    "keys": "ctrl-insert",
+    "action": "terminal.copy"
+  },
+  {
+    "section": "terminal",
+    "keys": "ctrl-left",
+    "action": "send:\u001bb"
+  },
+  {
+    "section": "terminal",
+    "keys": "ctrl-right",
+    "action": "send:\u001bf"
+  },
+  {
+    "section": "terminal",
+    "keys": "ctrl-shift-c",
+    "action": "terminal.copy"
+  },
+  {
+    "section": "terminal",
+    "keys": "ctrl-shift-f",
+    "action": "terminal.search"
+  },
+  {
+    "section": "terminal",
+    "keys": "ctrl-shift-v",
+    "action": "terminal.paste"
+  },
+  {
+    "section": "terminal",
+    "keys": "ctrl-v",
+    "action": "terminal.paste_image"
+  },
+  {
+    "section": "terminal",
+    "keys": "shift-insert",
+    "action": "terminal.paste"
+  }
+]

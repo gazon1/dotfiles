@@ -90,8 +90,7 @@ const REFOCUS = 300, REFOCUS_SOON = 60;
 const CSV_WIDTH = 150, CSV_MIN_WIDTH = 64, CSV_MAX_WIDTH = 800, CSV_GUTTER = 52;
 const CSV_ROW = 27, CSV_EDIT_ROW = 76;
 const csvWidth = width => Math.max(CSV_MIN_WIDTH, Math.min(CSV_MAX_WIDTH, width));
-const linkModifier = e => (app()?.platform === "macos" ? e.modifiers?.platform : e.modifiers?.control)
-  && !e.modifiers?.alt && !e.modifiers?.shift;
+const linkModifier = e => e.modifiers?.control && !e.modifiers?.alt && !e.modifiers?.shift;
 function openWeb(url, cx) {
   try { cx.open_url(url); }
   catch { notify({ title: "This is not a valid web link", level: "info" }); }
@@ -129,8 +128,8 @@ const tint = (color, alpha) => (/^#[0-9a-f]{6}$/i.test(color ?? "") ? color + al
 // The editor's indent for a text (edit.indent()).
 const indentOf = d => edit.indent(d.text, d.name);
 
-// A key as Herdr's own labels write it ("cmd-shift-z": "⇧⌘Z" on a Mac, "Super ⇧ Z" elsewhere).
-const keyLabel = chord => formatShortcut(chord, app()?.platform === "macos");
+// A key as Herdr's own labels write it ("ctrl-shift-z": "Ctrl ⇧ Z").
+const keyLabel = chord => formatShortcut(chord);
 // What a control says when pointed at: what it does, and the key bound to it.
 function hint(text, command) {
   const bound = keys().find(k => k.action === `${MOD}.${command}` && !k.keys.includes(" "));
@@ -539,7 +538,7 @@ export default class FileEditor extends View {
     let preview = d.markdownPreview;
     if (preview?.source !== d.text) {
       const links = edit.markdownLinks(d.text);
-      const blocks = d.text.includes("![") && app()?.platform !== "windows" ? scanMarkdownImages(links?.text ?? d.text) : null;
+      const blocks = d.text.includes("![") ? scanMarkdownImages(links?.text ?? d.text) : null;
       const paths = blocks?.filter(block => block.type === "image").map(block => block.path) ?? [];
       if (!paths.length && preview?.paths.length) closeMedia(d);
       preview = d.markdownPreview = { source: d.text, links, blocks, paths };

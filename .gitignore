@@ -20,3 +20,24 @@
 
 # Сгенерировано herdr-app check
 gpui-kit.d.ts
+
+# herdr-pkg: the package manager's cache, log and scratch dirs are runtime state.
+# Only data/pkg/packages.json (the installed upstream commits) is tracked.
+dot_config/herdr-app/data/pkg/cache/
+dot_config/herdr-app/data/pkg/backup/
+dot_config/herdr-app/data/pkg/conflicts/
+dot_config/herdr-app/data/pkg/removed/
+dot_config/herdr-app/data/pkg/stage/
+dot_config/herdr-app/data/pkg/log.jsonl
+dot_config/herdr-app/data/pkg/outdated.json
+
+# The app writes one copy of the type stubs per mod.
+dot_config/herdr-app/mods/*/gpui-kit.d.ts
+
+# Сгенерировано herdr-app check
+gpui-kit.d.ts
+
+# Байт-код Python: это артефакт запуска, а не исходник
+__pycache__/
+*.py[cod]
+

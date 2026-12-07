@@ -924,8 +924,7 @@ export default class Github extends View {
 }
 
 async function remoteHome(on) {
-  let r = await sh("sh", ["-c", 'printf %s "$HOME"'], null, on);
-  if (!r.stdout || !r.stdout.trim()) r = await sh("powershell.exe", ["-NoProfile", "-Command", "[Console]::Write($HOME)"], null, on);
+  const r = await sh("sh", ["-c", 'printf %s "$HOME"'], null, on);
   if (r.code !== 0 || !r.stdout.trim()) throw new Error("Could not find the home folder on that machine.");
-  return r.stdout.trim().replace(/\\/g, "/");
+  return r.stdout.trim();
 }

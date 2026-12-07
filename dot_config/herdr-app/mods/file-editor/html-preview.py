@@ -118,20 +118,15 @@ class Request(http.server.BaseHTTPRequestHandler):
             pass
 
 
-def chrome(home):
+def chrome():
     for name in ("chromium", "chromium-browser", "google-chrome", "chrome", "msedge"):
         if executable := shutil.which(name):
             return executable
-    for folder in (Path("/Applications"), Path(home) / "Applications"):
-        for name in ("Google Chrome", "Chromium", "Brave Browser", "Microsoft Edge"):
-            executable = folder / f"{name}.app/Contents/MacOS/{name}"
-            if os.access(executable, os.X_OK):
-                return str(executable)
     raise RuntimeError("Install Chrome or Chromium on this desktop for HTML snapshots.")
 
 
-def snapshot(path, machine, draft, output, home):
-    browser = chrome(home)
+def snapshot(path, machine, draft, output):
+    browser = chrome()
     with Server(Project(path, machine, draft), static=True) as server, tempfile.TemporaryDirectory() as profile:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

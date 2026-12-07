@@ -1,6 +1,6 @@
 // Preview files are staged under data/, where GPUI's image loader can read them.
 // Each version gets a new path so GPUI cannot reuse a texture from an earlier render.
-import { appHome, exec, home, window as app } from "herdr";
+import { appHome, exec } from "herdr";
 import { mkdir, unlink, writeFile } from "fs/promises";
 
 const MAX_BYTES = 50 * 1024 * 1024;
@@ -27,23 +27,12 @@ project_file() {
 const PROJECT_IMAGE = `${PROJECT_ROOT}
 project_file "$2" || exit 1
 exec 3<"$file" || exit 1
-if [ "$(uname)" = Darwin ]; then
-  [ -f /dev/fd/3 ] && [ "$(realpath -- "$file")" = "$file" ] || exit 1
-  descriptor=$(stat -L -f '%i %z %m %c' -- /dev/fd/3) && named=$(stat -L -f '%i %z %m %c' -- "$file") || exit 1
-  [ "$descriptor" = "$named" ] || exit 1
-else
-  fd="/proc/$$/fd/3"
-  opened=$(realpath -- "$fd") && [ -f "$fd" ] || exit 1
-  case "$opened" in "\${root%/}/"*) ;; *) exit 1 ;; esac
-fi
+fd="/proc/$$/fd/3"
+opened=$(realpath -- "$fd") && [ -f "$fd" ] || exit 1
+case "$opened" in "\${root%/}/"*) ;; *) exit 1 ;; esac
 exec head -c "$3" <&3`;
-const FILE_STAMP = `system=$(uname)
-file_stamp() {
-  if [ "$system" = Darwin ]; then
-    stat -L -f '%z %d %i %.9Fm %.9Fc' "$1"
-  else
-    stat -Lc '%s %d %i %y %z' -- "$1"
-  fi
+const FILE_STAMP = `file_stamp() {
+  stat -Lc '%s %d %i %y %z' -- "$1"
 }`;
 const STAT = `${FILE_STAMP}
 [ -f "$1" ] || exit 2
@@ -68,10 +57,7 @@ async function checked(command, args, options, run = exec) {
 }
 
 export async function stamp(path, on, run = exec) {
-  const r = !on && app()?.platform === "windows"
-    ? await run("powershell.exe", ["-NoProfile", "-Command",
-      `$f = Get-Item -LiteralPath '${path.replace(/['‘’‚‛]/g, "$&$&")}' -ErrorAction Stop; if (!$f.PSIsContainer) { Write-Output "$($f.Length) $($f.LastWriteTimeUtc.Ticks)" }`], { timeout: 5000 })
-    : await run("sh", ["-c", STAT, "preview-stat", path], { on, timeout: 5000 });
+  const r = await run("sh", ["-c", STAT, "preview-stat", path], { on, timeout: 5000 });
   if (r.code === 2) return null;
   const key = r.stdout.trim(), size = Number(key.split(" ")[0]);
   if (r.code !== 0 || !key || !Number.isSafeInteger(size) || size < 0) throw new Error("Could not read file information");
@@ -236,24 +222,6 @@ async function raster(source, dir, inlineFormat = null, run = exec) {
   const sizeLimit = (width, height) => {
     if (inlineFormat && width * height > MAX_INLINE_PIXELS) throw new RangeError("This image is too large to decode inline");
   };
-  if (app()?.platform === "macos") {
-    try {
-      const output = await checked("sips", ["-g", "pixelWidth", "-g", "pixelHeight", "-g", "format", source], { timeout: 4000 }, run);
-      const width = Number(/pixelWidth:\s*(\d+)/.exec(output)?.[1]);
-      const height = Number(/pixelHeight:\s*(\d+)/.exec(output)?.[1]);
-      const detected = /format:\s*(\w+)/.exec(output)?.[1];
-      if (width && height && (!inlineFormat || detected === inlineFormat)) {
-        sizeLimit(width, height);
-        const resize = Math.max(width, height) > 2400 ? ["-Z", "2400"] : [];
-        await checked("sips", ["-s", "format", "png", ...resize, source, "--out", file], { timeout: 8000 }, run);
-        const { width: displayWidth, height: displayHeight } = await pngSize(file, run);
-        return { file, asset: asset(file), width, height, displayWidth, displayHeight };
-      }
-    } catch (error) {
-      if (error instanceof RangeError) throw error;
-      // Use ImageMagick for formats this macOS version cannot decode.
-    }
-  }
   const limits = inlineFormat ? ["-limit", "memory", "256MiB", "-limit", "map", "256MiB", "-limit", "disk", "0"] : [];
   try {
     const output = await checked("magick", ["identify", ...limits, "-ping", "-format", "%w %h", first], { timeout: 4000 }, run);
@@ -299,7 +267,7 @@ export async function readTextPreview(kind, path, on, text) {
     }
     const input = `${dir}/source.html`, output = `${dir}/page.png`;
     await writeFile(input, text);
-    const dimensions = await python(["snapshot", path, on ?? "", input, dir, home()], 35000);
+    const dimensions = await python(["snapshot", path, on ?? "", input, dir], 35000);
     return { dir, asset: asset(output), ...JSON.parse(dimensions) };
   } catch (error) {
     await discard(dir);

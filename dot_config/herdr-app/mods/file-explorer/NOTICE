@@ -1,0 +1,18 @@
+Herdr Power Tools
+Copyright 2026 Stefano Ginella
+
+This mod is part of Herdr Power Tools (https://github.com/stefanoginella/herdr-powertools),
+which is licensed under the Apache License, Version 2.0 (see LICENSE in this folder).
+
+It includes files derived from Herdr (https://herdr.dev), which is licensed under
+the Apache License, Version 2.0:
+
+- main.js is a modified copy of Herdr's `files` mod (version 0.1.20). It adds file
+  type icons, a right-click menu and drag to move.
+
+This mod also includes the icons of Material Icon Theme
+(https://github.com/material-extensions/vscode-material-icon-theme, version 5.40.0),
+which is licensed under the MIT License:
+
+- icons/*.svg are unmodified copies of its icons, and icons/map.js is generated from
+  its manifest. Its license is in icons/LICENSE.

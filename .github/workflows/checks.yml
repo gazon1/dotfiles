@@ -2,6 +2,9 @@ name: Checks
 
 # The pure Node suite: the same command the contributor runs locally (npm test).
 # It needs nothing but Node, so it runs on every pull request and push.
+# These dotfiles are for Linux, and the tests run there: the scripts of the mods are run by the
+# shell of the machine, and a test that pretends a program is missing does not say what the
+# program does on the machine that has it.
 
 on:
   pull_request:
@@ -28,3 +31,5 @@ jobs:
           node-version: lts/*
       - name: Run every mod's tests
         run: npm test
+      - name: Check that the shell of the mods parses
+        run: for f in $(find dot_config/herdr-app -name '*.sh'); do sh -n "$f" || exit 1; done

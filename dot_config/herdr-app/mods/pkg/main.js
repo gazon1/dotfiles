@@ -4,14 +4,13 @@
 
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, appHome, props, closeOverlay, notify, theme, window, run } from "herdr";
+import { exec, appHome, props, closeOverlay, notify, theme, run } from "herdr";
 
 const short = (sha) => (sha ? sha.slice(0, 7) : "?");
-const opener = () => (window()?.platform === "macos" ? "open" : window()?.platform === "windows" ? "explorer" : "xdg-open");
-// Windows has no python3: the py launcher (python.org's installer), else python (the Store's).
+const opener = () => "xdg-open";
 // exec's default is 30 s; rebuilding herdr.dev's index (500+ repos, once a day) can take that long.
 const TIMEOUT = 10 * 60 * 1000;
-const pythons = () => (window()?.platform === "windows" ? [["py", "-3"], ["python"]] : [["python3"]]);
+const pythons = () => [["python3"]];
 
 const KINDS = {
   mod: { title: "Mods", what: "Pieces of your window: panels, dialogs, tabs and status-bar blocks. A mod shows up in whatever layout places it, or opens from a key." },
