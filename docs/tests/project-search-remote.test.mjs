@@ -1,0 +1,192 @@
+// Saving a file on another machine: the file is written as a whole or not at all, and a file
+// that is no longer what was read is not written over. The script is run as it is run there.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, lstatSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { functionsFrom } from "./mod-view.mjs";
+import { sh, scratch } from "./shell.mjs";
+
+const REMOTE = new URL("../../dot_config/herdr-app/mods/project-search/remote.js", import.meta.url);
+
+// The scripts the mod ran, the PATH they are run with, and what another program does while
+// they run.
+let path = process.env.PATH, onTheWay = null, broken = null;
+const host = {
+  exec: (cmd, args) => {
+    if (cmd !== "sh") return Promise.resolve({ code: 127, stdout: "", stderr: `${cmd} is not here` });
+    const asked = args.slice(3);
+    onTheWay?.(asked);
+    if (broken === asked[0]) return Promise.reject(new Error("the machine went away"));
+    const done = sh(args[1], asked, { env: { ...process.env, PATH: path } });
+    return Promise.resolve(done);
+  },
+};
+const { write, pieces, Stale, SCRIPT } = functionsFrom(REMOTE, host, ["write", "pieces", "Stale", "SCRIPT"]);
+
+const read = (file) => readFileSync(file, "utf8");
+const write_ = (file, text) => writeFileSync(file, text);
+// What is left of a save beside the file: nothing.
+const leftovers = (dir) => readdirSync(dir).filter((n) => n.includes("herdr"));
+
+test("a file is written, and nothing of the save is left beside it", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "old");
+  await write(file, null, "new", "old");
+  assert.equal(read(file), "new");
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("the mode of the file is kept", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.sh");
+  write_(file, "old");
+  chmodSync(file, 0o750);
+  await write(file, null, "new", "old");
+  assert.equal(statSync(file).mode & 0o777, 0o750);
+});
+
+test("a file that is not there is made", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  await write(file, null, "new", null);
+  assert.equal(read(file), "new");
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("a file that changed after it was read is not written over", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "old");
+  // Another program writes the file while the save is on its way.
+  onTheWay = (args) => { if (args[0] === "done") write_(file, "somebody else"); };
+  try {
+    await assert.rejects(() => write(file, null, "new", "old"), Stale);
+  } finally { onTheWay = null; }
+  assert.equal(read(file), "somebody else");
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("a file that was made after it was read is not written over", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  onTheWay = (args) => { if (args[0] === "done") write_(file, "somebody else"); };
+  try {
+    await assert.rejects(() => write(file, null, "new", null), Stale);
+  } finally { onTheWay = null; }
+  assert.equal(read(file), "somebody else");
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("a write that fails leaves the file as it was", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "old");
+  // The write of the new text fails, in the middle of the save.
+  const fake = scratch("fake");
+  write_(join(fake, "cat"), "#!/bin/sh\nexit 1\n");
+  chmodSync(join(fake, "cat"), 0o755);
+  onTheWay = (args) => { if (args[0] === "done") path = `${fake}:${process.env.PATH}`; };
+  try {
+    await assert.rejects(() => write(file, null, "new", "old"), /can't be written/);
+  } finally { onTheWay = null; path = process.env.PATH; }
+  assert.equal(read(file), "old");
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("a save that is cut short leaves the file as it was", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "old");
+  // The machine goes away in the middle of the save.
+  broken = "done";
+  try {
+    await assert.rejects(() => write(file, null, "new", "old"), /went away/);
+  } finally { broken = null; }
+  assert.equal(read(file), "old");
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("a save that is cut off leaves nothing of itself beside the file", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "old");
+  const id = "cutshort";
+  // The copy of the file is slow, so the save is still running when it is cut off.
+  const fake = scratch("fake");
+  write_(join(fake, "cp"), "#!/bin/sh\nsleep 1\nexec /bin/cp \"$@\"\n");
+  chmodSync(join(fake, "cp"), 0o755);
+  assert.equal(sh(SCRIPT, ["look", file, id]).code, 0);
+  assert.equal(sh(SCRIPT, ["part", file, id, "new", "1"]).code, 0);
+  const child = spawn("sh", ["-c", SCRIPT, "sh", "done", file, id, "new", "0"], {
+    env: { ...process.env, PATH: `${fake}:${process.env.PATH}` },
+  });
+  const ended = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  child.kill("SIGTERM");
+  const code = await ended;
+  assert.notEqual(code, 0);
+  assert.equal(read(file), "old");
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("two saves of the same file at once: one is written, the other is stale", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "old");
+  const [one, two] = await Promise.allSettled([
+    write(file, null, "one", "old"),
+    write(file, null, "two", "old"),
+  ]);
+  const done = [one, two].filter((r) => r.status === "fulfilled");
+  const stale = [one, two].filter((r) => r.status === "rejected");
+  assert.equal(done.length, 1);
+  assert.equal(stale.length, 1);
+  assert.ok(stale[0].reason instanceof Stale);
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("a link stays a link, and the file it points at is written", async () => {
+  const dir = scratch("remote");
+  const target = join(dir, "real.txt");
+  const link = join(dir, "link.txt");
+  write_(target, "old");
+  symlinkSync("real.txt", link);
+  await write(link, null, "new", "old");
+  assert.equal(read(target), "new");
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+ assert.deepEqual(leftovers(dir), []);
+});
+
+test("text with characters outside the basic plane is written whole", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  const text = "before \u{1f600} after \u{1d11e} end";
+  write_(file, "old");
+  await write(file, null, text, "old");
+  assert.equal(read(file), text);
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("no piece of text ends between the two halves of a character", () => {
+  const text = "a".repeat(29999) + "\u{1f600}" + "b";
+  const parts = pieces(text);
+  assert.equal(parts.join(""), text);
+  for (const part of parts) {
+    const last = part.charCodeAt(part.length - 1);
+    assert.ok(!(last >= 0xd800 && last <= 0xdbff));
+  }
+});
+
+test("the same text again leaves the file alone", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "same");
+  const before = statSync(file).mtimeMs;
+  await write(file, null, "same", "same");
+  assert.equal(read(file), "same");
+  assert.equal(statSync(file).mtimeMs, before);
+  assert.deepEqual(leftovers(dir), []);
+});

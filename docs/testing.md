@@ -39,6 +39,21 @@ vendored from [herdr-powertools](https://github.com/stefanoginella/herdr-powerto
 definition, pictures on their own lines, and enough text for a search to find more than three
 hundred matches.
 
+`docs/tests/fixtures/herdr-keys.json` is the keymap the running Herdr app made of
+`dot_config/herdr-app/keys.json`: every binding the app parsed, with the section it read it in.
+The shortcut tests check the bindings against that answer, so a binding the app would not take
+is caught without a keyboard. When `keys.json` changes, take the keymap down again with the
+probe in `docs/tests/keyprobe`:
+
+    cp -r docs/tests/keyprobe ~/.config/herdr-app/mods/keyprobe
+    herdr-app do mod.open:keyprobe
+    cp /tmp/herdr-keys-*.json docs/tests/fixtures/herdr-keys.json
+    rm -r ~/.config/herdr-app/mods/keyprobe
+
+What no test can do here is press the keys: this machine runs Wayland, where a key is not sent
+from the outside, and `/dev/uinput` is the root's. The keys themselves are still to be tried by
+hand, in the contexts the shortcut tests name.
+
 ## CI
 
 `.github/workflows/checks.yml` runs `npm test` on every pull request and on every push to

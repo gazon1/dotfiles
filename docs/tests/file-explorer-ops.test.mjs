@@ -1,0 +1,171 @@
+// The Explorer's file operations: what happens to a name that is taken, and what is left
+// behind when a move is refused. The scripts are run as the app runs them.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { functionsFrom } from "./mod-view.mjs";
+import { sh, scratch } from "./shell.mjs";
+
+const OPS = new URL("../../dot_config/herdr-app/mods/file-explorer/ops.js", import.meta.url);
+
+// The scripts the mod ran, so that a test can run one of them with its own arguments, and
+// the PATH the scripts are run with, so that a test can put something else in it.
+let ran = [], path = process.env.PATH;
+const host = {
+  exec: (cmd, args) => {
+    if (cmd !== "sh") return Promise.resolve({ code: 127, stdout: "", stderr: `${cmd} is not here` });
+    ran.push(args);
+    return Promise.resolve(sh(args[1], args.slice(3), { env: { ...process.env, PATH: path } }));
+  },
+  focused: () => null, panes: () => [], run: () => {}, shared: () => null, setShared: () => {},
+  window: () => null,
+};
+const { perform } = functionsFrom(OPS, host, ["perform"]);
+
+const read = (file) => readFileSync(file, "utf8");
+const write = (file, text) => writeFileSync(file, text);
+const moved = (dir, from, to, extra = {}) => perform({ op: "move", root: dir, on: null, from, to, ...extra });
+
+test("a file is moved, and the name it had is free again", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "hello");
+  const done = await moved(dir, "a.txt", "b.txt");
+  assert.deepEqual({ ...done }, {});
+  assert.equal(read(join(dir, "b.txt")), "hello");
+  assert.equal(existsSync(join(dir, "a.txt")), false);
+});
+
+test("a name that is taken is not overwritten, and the file that was there stays", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "SOURCE");
+  write(join(dir, "b.txt"), "OTHER");
+  const done = await moved(dir, "a.txt", "b.txt");
+  assert.match(done.error ?? "", /already exists/);
+  assert.equal(read(join(dir, "a.txt")), "SOURCE");
+  assert.equal(read(join(dir, "b.txt")), "OTHER");
+});
+
+test("a name that appears between the check and the move is not overwritten", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "SOURCE");
+  // Another program takes the name at the very moment the move claims it: the link that
+  // claims a name fails, and the move must not overwrite what is there.
+  const fake = scratch("fake");
+  write(join(fake, "ln"), `#!/bin/sh
+for a in "$@"; do last=$a; done
+printf OTHER > "$last" 2>/dev/null
+exit 1
+`);
+  chmodSync(join(fake, "ln"), 0o755);
+  path = `${fake}:${process.env.PATH}`;
+  try { const done = await moved(dir, "a.txt", "b.txt"); assert.match(done.error ?? "", /already exists/); }
+  finally { path = process.env.PATH; }
+  assert.equal(read(join(dir, "a.txt")), "SOURCE");
+  assert.equal(read(join(dir, "b.txt")), "OTHER");
+});
+
+test("a change of case is a move, and the file keeps its place", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "A.txt"), "hello");
+  const done = await moved(dir, "A.txt", "a.txt");
+  assert.deepEqual({ ...done }, {});
+  assert.equal(read(join(dir, "a.txt")), "hello");
+  assert.equal(existsSync(join(dir, "A.txt")), false);
+});
+
+test("a folder that takes the name in between leaves the file where it was", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "SOURCE");
+  // The link that claims the name cannot be made, and the folder that takes the name appears
+  // while the file is moved: the file is put back where it came from, not left inside it.
+  const fake = scratch("fake");
+  write(join(fake, "ln"), "#!/bin/sh\nexit 1\n");
+  write(join(fake, "mv"), `#!/bin/sh
+home=$(dirname "$0")
+if [ ! -e "$home/.used" ]; then
+  touch "$home/.used"
+  for a in "$@"; do last=$a; done
+  mkdir -p "$last"
+fi
+exec /bin/mv "$@"
+`);
+  chmodSync(join(fake, "ln"), 0o755);
+  chmodSync(join(fake, "mv"), 0o755);
+  path = `${fake}:${process.env.PATH}`;
+  try { const done = await moved(dir, "a.txt", "b.txt"); assert.match(done.error ?? "", /could not be moved/); }
+  finally { path = process.env.PATH; }
+  assert.equal(read(join(dir, "a.txt")), "SOURCE");
+  assert.equal(existsSync(join(dir, "b.txt", "a.txt")), false);
+});
+
+test("a change of case on a disk that ignores case keeps the file", async () => {
+  // Where names ignore case, the target name is the file's own name in another spelling:
+  // the file is moved aside and linked to its own name, so the name is claimed there too.
+  const dir = scratch("explorer");
+  await moved(dir, "a.txt", "b.txt");
+  const script = ran.at(-1)[1];
+  write(join(dir, "a.txt"), "hello");
+  const done = sh(script, [join(dir, "a.txt"), join(dir, "a.txt"), "case"]);
+  assert.equal(done.code, 0);
+  assert.equal(read(join(dir, "a.txt")), "hello");
+  assert.deepEqual(readdirSync(dir), ["a.txt"]);
+});
+
+test("a folder is moved, and what is in it goes with it", async () => {
+  const dir = scratch("explorer");
+  mkdirSync(join(dir, "one"));
+  write(join(dir, "one", "f.txt"), "x");
+  const done = await moved(dir, "one", "two");
+  assert.deepEqual({ ...done }, {});
+  assert.equal(read(join(dir, "two", "f.txt")), "x");
+  assert.equal(existsSync(join(dir, "one")), false);
+});
+
+test("a link is moved as a link", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "real.txt"), "x");
+  symlinkSync("real.txt", join(dir, "link.txt"));
+  const done = await moved(dir, "link.txt", "moved.txt");
+  assert.deepEqual({ ...done }, {});
+  assert.equal(readlinkSync(join(dir, "moved.txt")), "real.txt");
+});
+
+test("the mode of a file is kept when it is moved", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.sh"), "#!/bin/sh\n");
+  chmodSync(join(dir, "a.sh"), 0o750);
+  await moved(dir, "a.sh", "b.sh");
+  assert.equal(statSync(join(dir, "b.sh")).mode & 0o777, 0o750);
+});
+
+test("an undo does not overwrite a file that was made after the move", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "SOURCE");
+  await moved(dir, "a.txt", "b.txt");
+  // Something else takes the name the file was moved from.
+  write(join(dir, "a.txt"), "OTHER");
+  const done = await moved(dir, "b.txt", "a.txt", { undo: true });
+  assert.match(done.error ?? "", /already exists/);
+  assert.equal(read(join(dir, "a.txt")), "OTHER");
+  assert.equal(read(join(dir, "b.txt")), "SOURCE");
+});
+
+test("a file put back from the Trash does not overwrite a file that is there", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "trashed.txt"), "SOURCE");
+  write(join(dir, "b.txt"), "OTHER");
+  const done = await perform({ op: "restore", root: dir, on: null, trashed: join(dir, "trashed.txt"), to: "b.txt" });
+  assert.match(done.error ?? "", /already exists/);
+  assert.equal(read(join(dir, "b.txt")), "OTHER");
+  assert.equal(read(join(dir, "trashed.txt")), "SOURCE");
+});
+
+test("a file put back from the Trash is put back", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "trashed.txt"), "SOURCE");
+  const done = await perform({ op: "restore", root: dir, on: null, trashed: join(dir, "trashed.txt"), to: "b.txt" });
+  assert.deepEqual({ ...done }, {});
+  assert.equal(read(join(dir, "b.txt")), "SOURCE");
+  assert.equal(existsSync(join(dir, "trashed.txt")), false);
+});
