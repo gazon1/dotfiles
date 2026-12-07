@@ -72,8 +72,9 @@ export function nameError(name) {
 // moved aside and linked to its own name, so the name is claimed there too.
 // A folder, or a move to another disk, cannot be linked: it is moved with `mv -n`, which does
 // not overwrite either. What was moved is checked at the end, not the exit code: the file must
-// be there and the source must be gone (19). A folder that takes the name in between is put
-// back where it came from: the file is never left inside it.
+// be there and the source must be gone (19). A folder that takes the name in between takes the
+// file inside it, under its old name; that file is the one that was moved (the same number),
+// so it is put back where it came from: the file is never left inside the folder.
 const MOVE = [
   'src=$1; dst=$2; mode=$3',
   'name=${src##*/}',
@@ -81,7 +82,8 @@ const MOVE = [
   '  if ! { [ "$mode" = case ] && [ "$src" -ef "$dst" ]; }; then exit 17; fi',
   'fi',
   '[ -e "$src" ] || [ -L "$src" ] || exit 18',
-  'folder=0; [ -d "$src" ] && [ ! -L "$src" ] && folder=1',
+  '# What is moved: the file that ends up under the new name must be this file.',
+  'ino=$(ls -di -- "$src" 2>/dev/null); ino=${ino%% *}',
   '# A file that a folder took in between goes back where it came from.',
   'back() { if [ -e "$dst/$1" ]; then mv -n -- "$dst/$1" "$src" 2>/dev/null; fi; }',
   'if [ "$mode" = case ] && [ "$src" -ef "$dst" ]; then',
@@ -114,8 +116,9 @@ const MOVE = [
   '    if [ -e "$dst" ] || [ -L "$dst" ]; then exit 17; fi',
   '    exit 19',
   '  fi',
-  '  # A folder took the name in between: the file is put back where it came from.',
-  '  if [ "$folder" = 0 ] && [ -d "$dst" ]; then',
+  '  # A folder took the name in between: the file is inside it, under its old name.',
+  '  inside=$(ls -di -- "$dst/$name" 2>/dev/null); inside=${inside%% *}',
+  '  if [ -n "$ino" ] && [ -n "$inside" ] && [ "$ino" = "$inside" ]; then',
   '    back "$name"',
   '    if [ -e "$dst/$name" ]; then echo "The file is now at $dst/$name" >&2; fi',
   '    exit 19',

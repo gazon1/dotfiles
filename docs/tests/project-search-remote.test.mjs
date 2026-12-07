@@ -2,8 +2,8 @@
 // that is no longer what was read is not written over. The script is run as it is run there.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { chmodSync, lstatSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { functionsFrom } from "./mod-view.mjs";
 import { sh, scratch } from "./shell.mjs";
@@ -29,6 +29,11 @@ const read = (file) => readFileSync(file, "utf8");
 const write_ = (file, text) => writeFileSync(file, text);
 // What is left of a save beside the file: nothing.
 const leftovers = (dir) => readdirSync(dir).filter((n) => n.includes("herdr"));
+// The locks of the saves are kept here, not in the folder of the account.
+const locks = scratch("locks");
+process.env.XDG_RUNTIME_DIR = locks;
+// The number the lock of a file is named after.
+const cksum = (path) => spawnSync("sh", ["-c", 'printf %s "$1" | cksum | cut -d " " -f 1', "sh", path], { encoding: "utf8" }).stdout.trim();
 
 test("a file is written, and nothing of the save is left beside it", async () => {
   const dir = scratch("remote");
@@ -188,5 +193,49 @@ test("the same text again leaves the file alone", async () => {
   await write(file, null, "same", "same");
   assert.equal(read(file), "same");
   assert.equal(statSync(file).mtimeMs, before);
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("a link in place of the lock is not written through", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "old");
+  // Somebody put a link where the lock of the file goes: it is never opened, so the file it
+  // points at is never written through, and the save is not made.
+  const lockdir = join(locks, "herdr-locks");
+  mkdirSync(lockdir, { recursive: true, mode: 0o700 });
+  const victim = join(dir, "victim.txt");
+  write_(victim, "keep me");
+  symlinkSync(victim, join(lockdir, `herdr-${cksum(file)}.lock`));
+  await assert.rejects(() => write(file, null, "new", "old"), /can't be written/);
+  assert.equal(read(victim), "keep me");
+  assert.equal(read(file), "old");
+  assert.deepEqual(leftovers(dir), []);
+});
+
+test("a folder that takes the name in between does not swallow the file", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "old");
+  // The name is taken by a folder in between: the file is not left inside it, and the text is
+  // not lost either -- it comes out under a name of its own, and the save says where it is.
+  const fake = scratch("fake");
+  write_(join(fake, "mv"), `#!/bin/sh
+home=$(dirname "$0")
+for a in "$@"; do last=$a; done
+if [ ! -e "$home/.used" ]; then
+  touch "$home/.used"
+  rm -f "$last"
+  mkdir -p "$last"
+fi
+exec /bin/mv "$@"
+`);
+  chmodSync(join(fake, "mv"), 0o755);
+  path = `${fake}:${process.env.PATH}`;
+  try {
+    await assert.rejects(() => write(file, null, "new", "old"), /now at/);
+  } finally { path = process.env.PATH; }
+  assert.deepEqual(readdirSync(join(dir, "a.txt")), []);
+  assert.equal(read(join(dir, "a.txt.saved")), "new");
   assert.deepEqual(leftovers(dir), []);
 });
