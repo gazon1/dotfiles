@@ -1,0 +1,271 @@
+# MiniMax and Command Code data contracts
+
+What Herdr can show for MiniMax and Command Code, where each value comes from, and what must
+be shown as unavailable. This is the discovery result for issue #11; it adds no provider code,
+credentials, layout changes or runtime dependencies.
+
+Checked on 2026-12-07 against MiniMax M Plan documentation, `mmx-cli` 1.0.31,
+`command-code` 1.93.4, and the files those programs wrote on this machine. A source is
+**supported** only when its format is documented for other programs, or when the vendor's own
+documented CLI exposes it as machine-readable output. An undocumented file or HTTP endpoint is
+recorded here but is not a source the adapters may use.
+
+## Result
+
+| Capability | Result | Supported source |
+| --- | --- | --- |
+| MiniMax plan limits | **Available** | `GET https://www.minimax.io/v1/token_plan/remains` |
+| MiniMax plan credits | **Unavailable** | Not in the documented response |
+| Command Code plan limits and credits | **Unavailable** | No documented account-level machine-readable source |
+| Command Code Provider API token usage | **Not account usage** | Per-response `usage` only |
+| Command Code transcript format | **Available format** | Documented session JSONL |
+| Command Code active-agent transcript mapping | **Unavailable** | Herdr exposes no provider session id |
+| MiniMax transcript format | **Unavailable** | On-disk v2 format is undocumented |
+| Timeline live elapsed time and output tokens | **Unavailable** | Would require unsupported screen scraping |
+
+The smallest useful Usage adapter is therefore MiniMax-only. The Timeline adapter can parse a
+Command Code transcript when an explicit session id or path is supplied later, but cannot pick
+the focused agent's transcript automatically. MiniMax and Command Code live counters must render
+as unavailable.
+
+## MiniMax Usage
+
+### Source and authentication
+
+The official M Plan FAQ documents this request:
+
+```http
+GET https://www.minimax.io/v1/token_plan/remains
+Authorization: Bearer <M Plan API key>
+Accept: application/json
+```
+
+The M Plan API key is the subscription key, separate from pay-as-you-go billing. MiniMax's
+documentation distinguishes M Plan keys from standard keys and says they cannot be used
+interchangeably. The key used for this account starts with `sk-cp-`; the standard key documented
+by the same CLI starts with `sk-api-`.
+
+For this account, the running Herdr app process already receives `MINIMAX_API_KEY` in its
+environment. The key is inherited from the process environment, not read from `keys.json`,
+`settings.json`, layout JSON or Git. A future mod must read the variable at runtime, never copy
+it into a mod file, and require an app restart after the variable changes. The live process check
+also found that `exec()` and `hc exec` do not currently receive the key: they run through a
+`herdr-core` process whose environment lacks it. A credential handoff therefore remains
+unimplemented and unverified; it must not fall back to `keys.json`, settings or Git. The public
+docs do not specify key rotation or revocation timing, so those also remain unverified and must
+not be guessed from the prefix.
+
+`mmx quota show --output json` 1.0.31 also returns this response, but it needs its own login or
+a key passed on its command line. Its JSON flag is not documented as a stable quota contract.
+The direct endpoint is the smaller integration and avoids passing the key through a child-process
+argument.
+
+### Response fields
+
+The response is an object with `base_resp` and `model_remains`. A successful answer has
+`base_resp.status_code: 0`. Current rows use these fields:
+
+| Field | Meaning used by the adapter |
+| --- | --- |
+| `model_name` | Quota bucket, currently `general` or `video` |
+| `current_interval_remaining_percent` | Five-hour remaining percentage, 0–100 |
+| `current_interval_status` | Numeric status; meaning undocumented |
+| `start_time`, `end_time` | Five-hour window bounds, epoch milliseconds |
+| `remains_time` | Five-hour time left, milliseconds |
+| `current_weekly_remaining_percent` | Weekly remaining percentage, 0–100 |
+| `current_weekly_status` | Numeric status; meaning undocumented |
+| `weekly_start_time`, `weekly_end_time` | Weekly window bounds, epoch milliseconds |
+| `weekly_remains_time` | Weekly time left, milliseconds |
+| `*_total_count`, `*_usage_count` | Diagnostic counts; values were `0` on a time-based plan |
+
+The status numbers are recorded but not interpreted. MiniMax documents that the 5-hour and weekly
+windows start with first use, last five hours and seven days, and reset independently. Scale plans
+have only a weekly window. The endpoint itself does not document its status values or whether the
+count fields mean requests, credits or something else.
+
+For Usage, show only the `general` bucket's two percentage windows and reset times. If MiniMax
+starts exposing additional model buckets, selecting only `general` would hide them; the adapter
+must be updated from a new documented example rather than guessing whether those rows are plan
+quota. Do not label
+status `1` or `3` until MiniMax documents them. Do not show the `video` row's `100%` as usable
+quota: a supported MiniMax CLI bug report records that a `0/0` video bucket with status `3` is
+reported as `100%` while generation is rejected as outside the plan (MiniMax-AI/cli#173). Video
+quota is therefore unavailable rather than inferred. No credits field is present, so credits are
+unavailable.
+
+An interval or weekly reset time in the past means the response is stale; refresh before showing
+it. Do not convert a missing percentage into `0` or `100`.
+
+### Errors and refresh
+
+| State | Evidence | Required result |
+| --- | --- | --- |
+| Missing or invalid key | HTTP 200 with `base_resp.status_code: 1004` | Authentication error |
+| Network failure | Request does not complete | Network unavailable |
+| Malformed JSON or missing `model_remains` | Response shape does not match | Malformed response |
+| Successful response with no `general` row | No usable quota bucket | Quota unavailable |
+| Row with missing percentage or reset time | No usable value for that window | That window unavailable |
+
+No documented response identifies an unsupported plan. A valid response without a usable
+`general` window must therefore render as quota unavailable, not as a guessed plan error.
+
+The endpoint returned HTTP `200` even for the authentication error; callers must check
+`base_resp.status_code`. No public rate limit for this quota endpoint was found, and plan request
+rate limits are documented as separate from quota. Refresh on open and on a slow timer; do not
+poll faster than once per minute, and coalesce overlapping requests. A `429` or a dynamic throttle
+has not been verified and must use the generic unavailable path until observed.
+
+Fixtures:
+
+* `docs/tests/fixtures/providers/minimax-remains.json` — sanitized copy of a real successful
+  response, with no credential or account identifier.
+* `docs/tests/fixtures/providers/minimax-remains-auth-error.json` — real invalid-key shape.
+
+The success fixture's real clock values have already passed. It documents the shape; it is not a
+live quota reading.
+
+## Command Code Usage
+
+### What is supported by the vendor
+
+Command Code documents rolling five-hour and weekly caps, monthly credits, and the interactive
+`/usage` command. The installed `cmd` 1.93.4 has no top-level `usage` command: `cmd usage` asks
+for an interactive TTY. `cmd status --json` reports authentication, version, model and context
+window, but no plan, credits, windows or session id. `/usage` is an overlay with no documented
+machine-readable output.
+
+The public Provider API is an inference API. Its streamed OpenAI, Responses and Anthropic
+responses end with per-request token usage. That is useful for metering a request made by the
+caller, but it is not account-level plan usage and cannot reconstruct the rolling caps or credit
+balance. The native CLI's documented `-p --output-format json` result also carries per-run token
+usage; that is request accounting, not the subscription quota. No documented public account-level
+quota endpoint was found.
+
+The shipped CLI binary internally calls undocumented `/alpha/whoami`, `/alpha/billing/credits`,
+`/alpha/billing/subscriptions` and `/alpha/usage/summary` routes. They do expose window limits
+and credits, but they are alpha routes with no compatibility policy and are not documented for
+third-party clients. They are rejected as a supported source, and no fixture is committed from
+them.
+
+Two credential details also constrain the adapter:
+
+* The documented environment variable for the native CLI is `COMMAND_CODE_API_KEY`. The running
+  Herdr app environment has `COMMANDCODE_API_KEY` instead; the native CLI ignores that spelling
+  and is currently authenticated through `~/.commandcode/auth.json` (mode `600`).
+* The current Herdr session runs `codex -p commandcode`, a Codex harness using Command Code as a
+  provider. It is not the native `cmd` CLI. A native Command Code transcript must not be assumed
+  to belong to that agent.
+
+**Usage result:** plan limits and credits unavailable. Do not scrape `/usage`, the Studio page,
+the CLI's private routes, or token totals to estimate a plan quota.
+
+## Command Code transcripts
+
+Command Code documents sessions as append-only JSONL. Files live at:
+
+```text
+~/.commandcode/projects/<project-slug>/<session-id>.jsonl
+```
+
+The first record is a `session` header with `id`, `version`, `timestamp` and `cwd`. Later records
+form a tree: `message` records have `id`, `parentId`, timestamp and `message`; model changes,
+effort changes and compaction records may also appear. Assistant messages carry `model`, `effort`
+and `usage` (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `costUsd`).
+The current header version observed here is `3`.
+
+Command Code documents per-turn commit: a completed turn is appended when it finishes, and an
+interrupted turn does not get a partial assistant record. A user message may survive a failed
+turn, leaving the transcript with a user record as its tail. Therefore a file can represent a
+completed turn or a failed/incomplete turn ending at the user message, but it cannot show the
+assistant output of a turn still in progress. There is no supported live token counter.
+
+The transcript location can be found interactively with `/session-file`, but that is a terminal
+screen result, not a machine-readable API. `cmd status --json` does not return a session id.
+Herdr's `focused()`, `agents()` and `panes()` expose terminal address, app/program, cwd and
+status, but no provider session id. Matching by cwd and newest file would guess whenever more
+than one session exists in that directory, so active-agent mapping is unavailable unless the UI
+is later given an explicit session id or transcript path.
+
+Files observed here are owned by the user; project directories are mode `755` and transcripts
+mode `644`. They can contain prompts and tool output, so readers must not copy them wholesale or
+commit them without sanitizing. The fixtures below are synthetic records in the documented
+shape, with no real prompt, path, account id, token or session id.
+
+Fixtures:
+
+* `docs/tests/fixtures/providers/commandcode-session-completed.jsonl`
+* `docs/tests/fixtures/providers/commandcode-session-incomplete.jsonl`
+
+**Timeline result:** the format is supported for an explicitly selected transcript. Automatic
+selection from the focused Herdr agent is unavailable, and a working turn has no readable
+in-progress record.
+
+## MiniMax transcripts
+
+This machine's MiniMax Code v2 stores sessions under:
+
+```text
+~/.minimax/v2/sessions/<year>/<month>/<day>/<time>-session_<id>/manifest.json
+~/.minimax/v2/sessions/<year>/<month>/<day>/<time>-session_<id>/messages.jsonl
+```
+
+There is also an SQLite index at `~/.minimax/v2/sqlite/runtime-state.sqlite`. Directories are
+mode `700`; files are mode `600`. `messages.jsonl` contains role/content records and assistant
+usage (`input`, `output`, `cacheRead`, `cacheWrite`, `totalTokens`, `cost`), and a finished turn
+ends with an assistant record whose `stopReason` is `stop`.
+
+None of this on-disk layout, its schema version, its ownership rules or its update behavior is
+documented as a public MiniMax contract. `mcode exec --output-format json` does provide documented
+machine-readable usage for a run it just completed, but it does not expose the active session of
+an existing terminal and does not provide plan balance. `mcode` also has no documented
+machine-readable session lookup equivalent to a session id. Querying the private SQLite index or
+choosing a session by cwd and newest file would be unsupported and is rejected.
+
+The v2 files also show in-progress tool work, but that does not make the layout a supported live
+source. Only the completed `mcode exec` JSON result is supported, and it describes that invocation,
+not the terminal's session.
+
+**Timeline result:** MiniMax transcript parsing and automatic session mapping are unavailable. No
+MiniMax transcript fixture is committed because there is no supported format to fixture.
+
+## Herdr metadata boundary
+
+The live Herdr APIs provide enough context for Usage, which is account-wide, but not for a
+provider transcript:
+
+* `focused()` gives space, tab, pane, terminal, agent and cwd.
+* `agents()` gives terminal address, app/program, title, status and timestamps.
+* `panes()` gives terminal address, cwd and branch.
+* `terminals()` can expose the foreground argv, but neither argv nor these records contains a
+  MiniMax or Command Code session id.
+
+Provider name alone cannot distinguish two sessions in one project, and cwd cannot distinguish
+them either. A future Timeline needs an explicit session identity source; screen scraping the
+CLI prompt or `/session-file` output does not count as one.
+
+## Implementable features
+
+| UI feature | Can implement now |
+| --- | --- |
+| MiniMax `general` 5-hour and weekly remaining percentages | Yes, from the official endpoint |
+| MiniMax reset times | Yes, from epoch-millisecond bounds |
+| MiniMax credits | No; render unavailable |
+| MiniMax `video` quota | No; do not show its misleading percentage |
+| Command Code plan limits, credits or reset times | No; render unavailable |
+| Command Code Provider API per-request token totals | Only for requests the app itself makes; never as plan usage |
+| Command Code completed-turn timeline for an explicit transcript | Yes, format is documented |
+| Command Code focused-agent timeline | No; no session id mapping |
+| MiniMax timeline | No; on-disk format is undocumented |
+| Live elapsed time or output tokens for either provider | No; render unavailable |
+
+## References
+
+* MiniMax M Plan FAQ: <https://platform.minimax.io/docs/m-plan/faq>
+* MiniMax usage rules: <https://platform.minimax.io/docs/m-plan/usage-rules>
+* MiniMax CLI and quota command: <https://platform.minimax.io/docs/m-plan/minimax-cli>
+* MiniMax video quota inconsistency: <https://github.com/MiniMax-AI/cli/issues/173>
+* Command Code usage limits: <https://commandcode.ai/docs/resources/usage-limits>
+* Command Code sessions: <https://commandcode.ai/docs/sessions>
+* Command Code headless JSON output: <https://commandcode.ai/docs/headless>
+* Command Code Provider API: <https://commandcode.ai/docs/provider>
+

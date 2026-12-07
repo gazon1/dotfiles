@@ -1,0 +1,2 @@
+{"type":"session","id":"00000000-0000-4000-8000-000000000002","version":3,"timestamp":"2026-01-02T11:00:00.000Z","cwd":"/home/example/project"}
+{"type":"message","id":"msg-user-2","parentId":null,"timestamp":"2026-01-02T11:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Run the test suite"}],"meta":{"source":"user","messageId":"meta-user-2","createdAt":1767351601000}}}
