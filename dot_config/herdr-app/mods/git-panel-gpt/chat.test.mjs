@@ -7,8 +7,10 @@ import { view, functionsFrom, events } from "../../../../docs/tests/mod-view.mjs
 const main = new URL("./main.js", import.meta.url);
 const chat = functionsFrom(new URL("./chat.js", import.meta.url), {},
   ["chatKey", "chatOf", "chatOfKey", "repoId", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
-const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabFor"]);
+const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabId", "tabLabel", "tabLabelled"]);
 const hub = functionsFrom(new URL("./hub.js", import.meta.url), {}, ["prLink", "mergedOf"]);
+// The links of the panel: the way a link is opened.
+const linksOf = (exec) => functionsFrom(new URL("./links.js", import.meta.url), { exec }, ["openLink"]);
 
 // The storage of the browser, for one test.
 function storage() {
@@ -27,23 +29,34 @@ const CONV = "6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d";
 function panel(calls, o = {}) {
   const state = {};
   const store = o.storage ?? storage();
-  const mod = view(main, {
-    hub: o.hub ?? hub, chat, browser, localStorage: store,
-    settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
-    exec: async (cmd, args) => {
-      calls.push([cmd, args]);
-      if (o.onCall) await o.onCall(state.mod, cmd, args);
-      if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] ChatGPT - https://chatgpt.com/c/${CONV}\n`, stderr: "" };
-      // The composer of the page is read with eval: chrome-use prints the answer of the
-      // expression as JSON, and an empty composer is an empty string.
-      if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
-      if (args.includes("url") || args[args.length - 2] === "url") return { code: 0, stdout: "✓ https://chatgpt.com/c/" + CONV, stderr: "" };
-      return { code: 0, stdout: "", stderr: "" };
-    },
-  });
-  state.mod = mod;
   const repo = o.repo ?? "o/r", number = o.pr ?? 7, branch = o.branch ?? "feature/x";
   const host = o.host ?? "github.com";
+  // The tab of this pull request: it is there when the pull request has a chat, and it
+  // shows that chat.
+  const key = `${host}/${repo}#${number}`;
+  const label = browser.tabLabel(key);
+  const saved = (o.chats ?? {})[key];
+  const tabs = saved ? [{ tabId: "t2", label, url: saved.url }] : [];
+  const exec = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (o.onCall) await o.onCall(state.mod, cmd, args);
+    // A tab of its own is opened for a pull request without a chat.
+    if (args.includes("tab") && args.includes("new")) return { code: 0, stdout: JSON.stringify({ data: { tabId: "t9", label } }), stderr: "" };
+    if (args.includes("list")) return { code: 0, stdout: JSON.stringify({ data: { tabs } }), stderr: "" };
+    // The composer of the page is read with eval: chrome-use prints the answer of the
+    // expression as JSON, and an empty composer is an empty string.
+    if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
+    if (args.includes("url") || args[args.length - 2] === "url") return { code: 0, stdout: "✓ https://chatgpt.com/c/" + CONV, stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const mod = view(main, {
+    hub: o.hub ?? hub, chat, browser, links: linksOf(exec), localStorage: store,
+    settings: () => ({ git_panel: { chatgpt_prompt: "review {pr}" } }),
+    appHome: () => "/home/u/.config/herdr-app",
+    readTextFile: async () => o.settingsFile ?? "{}",
+    exec,
+  });
+  state.mod = mod;
   Object.assign(mod, {
     root: "/w", heads: [{ name: branch, sha: "abc" }], status: { branch }, remotes: [],
     hub: { repo: { name: repo, url: `https://${host}/${repo}`, defaultBranch: "main" },
@@ -143,7 +156,7 @@ test("the next review of a pull request continues its chat", async () => {
   await settle();
   // The tab that holds the chat is used: a click is not a new tab.
   assert.ok(calls[0][1].includes("tab") && calls[0][1].includes("list"), "the tabs of the session are looked at");
-  assert.ok(calls.some(([, args]) => args.includes("select") && args.includes("t2")), "the tab of the chat is taken");
+  assert.ok(calls.some(([, args]) => args.includes("--tab") && args.includes("t2")), "the tab of the chat is taken");
   assert.ok(!calls.some(([, args]) => args.includes("--new-tab")), "no new tab");
   // The prompt is sent by hand: the composer of the page is filled, Enter sends it.
   assert.ok(calls.some(([, args]) => args.includes("fill")), "the prompt is written into the composer");
@@ -157,10 +170,50 @@ test("a pull request without a chat gets a new one, and it is remembered", async
   const { cx, settle } = events();
   mod.askChatGPT(cx);
   await settle();
-  assert.ok(calls.some(([, args]) => args.includes("open") && args.includes("https://chatgpt.com/") && !args.includes("--new-tab")), "the session's own tab is taken");
+  // A tab of its own for this pull request: not the tab of another one.
+  assert.ok(calls.some(([, args]) => args.includes("tab") && args.includes("new") && args.includes("https://chatgpt.com/")), "a tab of its own is opened");
   assert.ok(calls.some(([, args]) => args.includes("press") && args.includes("Enter")), "a new chat is started");
   assert.equal(mod.chats["github.com/o/r#7"].url, "https://chatgpt.com/c/" + CONV);
   assert.equal(JSON.parse(mod.store.getItem(chat.KEY))["github.com/o/r#7"].url, "https://chatgpt.com/c/" + CONV);
+});
+
+test("two pull requests get a tab of their own", async () => {
+  const calls = [];
+  const one = panel(calls, { pr: 7 });
+  const two = panel(calls, { pr: 8 });
+  const { cx, settle } = events();
+  one.askChatGPT(cx);
+  await settle();
+  two.askChatGPT(cx);
+  await settle();
+  const labels = calls.filter(([, args]) => args.includes("tab") && args.includes("new")).map(([, args]) => args[args.indexOf("--label") + 1]);
+  assert.equal(labels.length, 2, "each pull request opens a tab");
+  assert.notEqual(labels[0], labels[1], "and the tabs are not the same tab");
+  // The prompt goes into the tab of its own pull request.
+  assert.ok(calls.some(([, args]) => args.includes("fill") && args.includes("--tab")), "the tab is named in the command");
+});
+
+test("the prompt is read from the app's settings", async () => {
+  const calls = [];
+  const mod = panel(calls, { settingsFile: JSON.stringify({ git_panel: { chatgpt_prompt: "from the file {pr}" } }) });
+  const { cx, settle } = events();
+  mod.askChatGPT(cx);
+  await settle();
+  const filled = calls.find(([, args]) => args.includes("fill"));
+  assert.ok(filled, "the prompt is written into the composer");
+  assert.ok(filled[1].join(" ").includes("from the file"), "the prompt of the settings file is used");
+});
+
+test("the prompt can be copied, to send it by hand", async () => {
+  const calls = [];
+  const mod = panel(calls);
+  const copied = [];
+  const { cx, settle } = events();
+  cx.write_to_clipboard = (text) => copied.push(text);
+  mod.copyPrompt(cx);
+  await settle();
+  assert.equal(copied.length, 1, "the prompt is in the clipboard");
+  assert.ok(copied[0].includes("review"), "and it is the prompt of the pull request");
 });
 
 test("the new chat button starts a new chat, even when one is saved", async () => {

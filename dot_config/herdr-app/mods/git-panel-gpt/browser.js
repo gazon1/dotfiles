@@ -54,23 +54,42 @@ export function conversationUrl(id) {
   return conversation ? `https://chatgpt.com/c/${conversation[1]}` : null;
 }
 
-// The tabs of a browser session, as chrome-use lists them. The lines look like
-//   → [t2] [created] Some title - https://chatgpt.com/c/<id>
-// and only the id and the address are of interest here.
+// The tabs of a browser session, as chrome-use lists them in JSON: every tab with its id,
+// its label and its address. A label is what the panel gives a tab of its own.
 export function parseTabs(text) {
   const out = [];
-  for (const line of String(text || "").split("\n")) {
-    const id = /^\s*(?:→\s*)?\[([^\]]+)\]/.exec(line)?.[1];
+  const value = json(text);
+  for (const tab of value?.data?.tabs ?? []) {
+    const id = typeof tab?.tabId === "string" ? tab.tabId : null;
     if (!id) continue;
-    out.push({ id, url: /(https?:\/\/\S+)\s*$/.exec(line)?.[1] || "" });
+    out.push({ id, url: typeof tab.url === "string" ? tab.url : "", label: typeof tab.label === "string" ? tab.label : null });
   }
   return out;
 }
 
-// The tab of a conversation, when the session still has it: one pull request
-// keeps one tab. A tab of another conversation is not it.
-export function tabFor(tabs, url) {
-  const want = conversationId(url);
-  if (!want) return null;
-  return (tabs || []).find((t) => conversationId(t.url) === want) || null;
+// The id of the tab a command opened, as the answer of chrome-use says it.
+export function tabId(text) {
+  const id = json(text)?.data?.tabId;
+  return typeof id === "string" && id ? id : null;
+}
+
+// The answer of chrome-use, in JSON: one line of it, and nothing else.
+function json(text) {
+  try { return JSON.parse(String(text || "").trim().split("\n").at(-1)); } catch { return null; }
+}
+
+// The label of the tab of a pull request: it says which pull request the tab is for, so
+// that two pull requests never share one tab. The hash at the end keeps two pull requests
+// of long names apart: the name alone is cut short. Chrome-use takes letters, digits,
+// a dash and an underscore only, so the name of the pull request is made of those.
+export function tabLabel(key) {
+  const text = String(key ?? "");
+  const slug = text.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
+  return `herdr-${slug || "chat"}-${hash(text).slice(0, 8)}`;
+}
+
+// The tab of this pull request: the one with its label, when it is still there.
+export function tabLabelled(tabs, label) {
+  if (!label) return null;
+  return (tabs || []).find((t) => t.label === label) || null;
 }

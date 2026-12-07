@@ -248,10 +248,7 @@
               "id": "agents",
               "type": "block",
               "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "agents"
-                }
+                "mod": "my-agents"
               },
               "size": {
                 "weight": 1
@@ -295,7 +292,7 @@
           "id": "tabs",
           "type": "block",
           "content": {
-            "mod": "sheet-tabs"
+            "mod": "github-tabs"
           },
           "size": {
             "px": 46
@@ -369,6 +366,16 @@
                         },
                         {
                           "id": "changes",
+                          "type": "block",
+                          "content": {
+                            "mod": "changes",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        },
+                        {
+                          "id": "git",
                           "type": "block",
                           "content": {
                             "mod": "git-panel-gpt",

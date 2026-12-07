@@ -88,7 +88,14 @@ export function prEntry(p) {
   // of the same commit (main.js looks). `jobs`: every check, for the panel's list of them.
   return { branch: p.headRefName, oid: p.headRefOid, cross: Boolean(p.isCrossRepository),
     number: p.number, title: p.title, url: p.url, draft: Boolean(p.isDraft), checks,
-    jobs: jobsOf(p.statusCheckRollup), failure };
+    jobs: jobsOf(p.statusCheckRollup), failure, conflict: conflicting(p), merge: p.mergeStateStatus ?? null };
+}
+
+// Whether GitHub says the pull request cannot be merged as it is: it has conflicts with the
+// branch it is compared against. `UNKNOWN` means GitHub is still computing it, which is not
+// a conflict and must not be shown as one.
+export function conflicting(p) {
+  return p?.mergeable === "CONFLICTING" || p?.mergeStateStatus === "DIRTY";
 }
 
 // The open pull requests of one branch, asked for by name: the list of all of them is cut
@@ -96,7 +103,7 @@ export function prEntry(p) {
 export async function prsOfBranch(cwd, on, branch) {
   try {
     const list = await json(["pr", "list", "--state", "open", "--head", branch, "--limit", "20",
-      "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup"], cwd, on);
+      "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup,mergeable,mergeStateStatus"], cwd, on);
     return { status: "ok", data: (list ?? []).map(prEntry), error: "" };
   } catch (e) {
     return { status: "error", data: [], error: String(e?.message ?? e) };
@@ -185,7 +192,7 @@ export async function read(cwd, on) {
   // A part that could not be read keeps its empty shape, and says so.
   const quiet = (p) => p.then((v) => ({ ok: true, v }), (e) => ({ ok: false, v: null, error: String(e?.message ?? e) }));
   const [pr, merged, run, release] = await Promise.all([
-    quiet(json(["pr", "list", "--state", "open", "--limit", String(MOST), "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup"], cwd, on)),
+    quiet(json(["pr", "list", "--state", "open", "--limit", String(MOST), "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup,mergeable,mergeStateStatus"], cwd, on)),
     quiet(json(["pr", "list", "--state", "merged", "--limit", String(MOST), "--json", "number,title,url,headRefName,headRefOid,mergedAt"], cwd, on)),
     quiet(json(["run", "list", "--limit", String(MOST), "--json", "databaseId,headSha,status,conclusion,workflowName,url"], cwd, on)),
     quiet(json(["release", "list", "--limit", String(MOST), "--json", "tagName,isLatest,isPrerelease,isDraft"], cwd, on)),
