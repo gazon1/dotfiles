@@ -108,6 +108,17 @@ test("Discard All protects ignored files under a deleted tracked path", async (t
   assert.equal(git("stash", "list"), "");
 });
 
+test("a replacement that only differs in case is a replacement too", () => {
+  const { discardCollision } = functionsFrom(source("ops"), { probe: () => null, guard: () => null }, ["discardCollision"]);
+  const entries = "? tracked.txt\0! ignored.txt\0";
+  // On a filesystem that does not tell the two apart, the replacement is the same path.
+  assert.equal(discardCollision(["Tracked.txt"], entries, true), "tracked.txt");
+  assert.equal(discardCollision(["Tracked.txt"], entries, false), null);
+  // A directory that holds what a tracked file would be, whatever the case.
+  assert.equal(discardCollision(["dir/File.txt"], "? dir/file.txt\0", true), "dir/file.txt");
+  assert.equal(discardCollision(["Tracked.txt"], entries, true), "tracked.txt");
+});
+
 test("Discard All uses the same repository-wide confirmation from each changed file", () => {
   let overlay;
   const openOverlay = data => { overlay = data; };

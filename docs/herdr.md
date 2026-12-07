@@ -101,6 +101,13 @@ ChatGPT in the browser that is already open. Every write goes through `mods/git-
 which checks the checkout, the branch and the refs the action was based on before it runs
 anything, and the diff of a file is shown by our own `mods/git-diff`.
 
+That check is one file kept in two mods, `mods/git-panel-gpt/git-guard.js` and
+`mods/git-diff/git-guard.js`: a mod's files are its own, so the guard is not imported across the
+mods, and `docs/tests/git-guard-parity.test.mjs` fails when the two copies drift apart. What it
+promises is tested against temporary repositories in `mods/git-panel-gpt/git-guard.test.mjs` (the
+guard), `write-safety.test.mjs` (what a write does when the screen it was based on is no longer
+true) and `git.test.mjs` (what the parsers make of what a real git prints).
+
 The upstream Git Client ([dougcunha/herdr-mods](https://github.com/dougcunha/herdr-mods/tree/main/git-client-app),
 `mods/git-client`, read at commit `28fcdc9dd08bc4ff67ea22bbf55924c3af9da87c`) was evaluated as a
 replacement and **not adopted** (issue #16). It is good code, and it loads on this app:

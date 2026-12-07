@@ -1,4 +1,7 @@
-// Shared with git-diff. Check the checkout and any refs a write was based on.
+// This file is in two mods, mods/git-panel-gpt and mods/git-diff: a mod's files are its own, so
+// the guard is kept in both rather than imported across the mods.
+// docs/tests/git-guard-parity.test.mjs fails when the two copies drift apart.
+// Check the checkout and any refs a write was based on.
 import { exec } from "herdr";
 
 // Start the shell on the target machine even when the checkout has disappeared.

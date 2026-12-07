@@ -120,7 +120,7 @@ function complaint(r, fallback) {
 // Stash restores deleted tracked paths. Git can overwrite an untracked or ignored
 // replacement at the same path (or with a file/directory collision). An included
 // replacement can also collide with the tracked copy when recovering the stash.
-function discardCollision(deleted, entries, ignoreCase) {
+export function discardCollision(deleted, entries, ignoreCase) {
   const normalize = (path) => ignoreCase ? path.toLowerCase() : path;
   const tracked = new Set(deleted.map(normalize)), parents = new Set();
   for (const path of tracked) {
@@ -156,8 +156,9 @@ export async function perform(r) {
     switch (r.op) {
       case "fetch": return done(await net(["fetch", "--all", "--prune"]), "The fetch failed");
       case "pull": return done(await net(["pull", "--ff-only"]), "The pull failed");
-      case "push": return done(await net(["push", ...(r.track ? ["--set-upstream"] : []), r.remote, `refs/heads/${r.branch}:refs/heads/${r.remoteBranch ?? r.branch}`]), "The push failed");
-      case "forward": return done(await net(["fetch", r.remote, `refs/heads/${r.remoteBranch}:refs/heads/${r.branch}`]), "It could not be fast-forwarded");
+      // `--` before the remote: a remote whose name looks like an option is a name, not one.
+      case "push": return done(await net(["push", ...(r.track ? ["--set-upstream"] : []), "--", r.remote, `refs/heads/${r.branch}:refs/heads/${r.remoteBranch ?? r.branch}`]), "The push failed");
+      case "forward": return done(await net(["fetch", "--", r.remote, `refs/heads/${r.remoteBranch}:refs/heads/${r.branch}`]), "It could not be fast-forwarded");
       case "switch": return done(await write(["switch", "--", r.branch]), "The branch could not be switched to");
       case "track": return done(await write(["switch", "--track", "--", r.name]), "The branch could not be switched to");
       case "branch": return done(await write(r.go ? ["switch", "-c", r.name, r.at] : ["branch", "--", r.name, r.at]), "The branch could not be made");
@@ -170,11 +171,11 @@ export async function perform(r) {
       }
       case "tag": return done(await write(["tag", "--", r.name, r.at]), "The tag could not be made");
       case "tag-delete": return done(await write(["tag", "-d", "--", r.name]), "The tag could not be deleted");
-      case "tag-push": return done(await net(["push", r.remote, `refs/tags/${r.name}:refs/tags/${r.name}`]), "The push failed");
+      case "tag-push": return done(await net(["push", "--", r.remote, `refs/tags/${r.name}:refs/tags/${r.name}`]), "The push failed");
       case "stash": return done(await stash(["--include-untracked", ...(r.message ? ["-m", r.message] : [])]), "Nothing could be stashed");
-      case "stash-apply": return done(await write(["stash", "apply", r.ref]), "The stash could not be applied");
-      case "stash-pop": return done(await write(["stash", "pop", r.ref]), "The stash could not be applied");
-      case "stash-drop": return done(await write(["stash", "drop", r.ref]), "The stash could not be dropped");
+      case "stash-apply": return done(await write(["stash", "apply", "--", r.ref]), "The stash could not be applied");
+      case "stash-pop": return done(await write(["stash", "pop", "--", r.ref]), "The stash could not be applied");
+      case "stash-drop": return done(await write(["stash", "drop", "--", r.ref]), "The stash could not be dropped");
       case "stage": return done(await write(r.paths?.length ? ["add", "-A", "--", ...r.paths] : ["add", "-A"]), "It could not be staged");
       // `reset` and not `restore --staged`: it also works before the first commit.
       case "unstage": return done(await write(r.paths?.length ? ["reset", "-q", "--", ...r.paths] : ["reset", "-q"]), "It could not be unstaged");
