@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 
-const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabFor"]);
+const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabId", "tabLabel", "tabLabelled"]);
 
 test("two worktrees that end the same get sessions of their own", () => {
   const a = browser.sessionName("/home/user/project-a/worktree");
@@ -56,22 +56,51 @@ test("a link is built from a checked id, and from nothing else", () => {
 });
 
 test("the tabs of a session are read from what the browser lists", () => {
-  const listed = browser.parseTabs("profile: Work (Default) - the only connected profile\n" +
-    "→ [t2] [created] Review and plan - https://chatgpt.com/c/6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d\n" +
-    "  [t3] [created] ChatGPT - https://chatgpt.com/\n");
+  const listed = browser.parseTabs(JSON.stringify({ data: { tabs: [
+    { tabId: "t2", label: "herdr-github-com-o-r-pr-7", url: "https://chatgpt.com/c/6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d" },
+    { tabId: "t3", label: null, url: "https://chatgpt.com/" },
+  ] } }));
   assert.equal(listed.length, 2, "the profile line is not a tab");
   assert.equal(listed[0].id, "t2");
   assert.equal(listed[0].url, "https://chatgpt.com/c/6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d");
   assert.equal(listed[1].id, "t3");
   assert.equal(listed[1].url, "https://chatgpt.com/");
+  assert.equal(listed[0].label, "herdr-github-com-o-r-pr-7");
+  assert.equal(listed[1].label, null);
 });
 
-test("the tab of a conversation is the tab that holds it", () => {
-  const id = "6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d";
-  const tabs = browser.parseTabs(`  [t2] [created] Review - https://chatgpt.com/c/${id}\n  [t3] [created] ChatGPT - https://chatgpt.com/\n`);
-  assert.equal(browser.tabFor(tabs, `https://chatgpt.com/c/${id}`)?.id, "t2");
-  // Another conversation, the chatgpt home page, and nothing at all: no tab of them.
-  assert.equal(browser.tabFor(tabs, "https://chatgpt.com/c/11111111-2222-3333-4444-555555555555"), null);
-  assert.equal(browser.tabFor(tabs, "https://chatgpt.com/"), null);
-  assert.equal(browser.tabFor(tabs, "not a link"), null);
+test("what is not a list of tabs is no tabs", () => {
+  assert.equal(browser.parseTabs("").length, 0);
+  assert.equal(browser.parseTabs("not json").length, 0);
+  assert.equal(browser.parseTabs(JSON.stringify({ data: { tabs: [{}, { tabId: 5 }] } })).length, 0, "a tab without an id is not a tab");
 });
+
+test("the tab that was opened is known by its id", () => {
+  assert.equal(browser.tabId(JSON.stringify({ data: { tabId: "t9", label: "herdr-o-r-pr-7" } })), "t9");
+  assert.equal(browser.tabId(JSON.stringify({ data: {} })), null);
+  assert.equal(browser.tabId("not json"), null);
+});
+
+test("the tab of a pull request is labelled with it", () => {
+  // Two pull requests never share a tab: their labels are not the same.
+  const one = browser.tabLabel("github.com/o/r#7"), other = browser.tabLabel("github.com/o/r#8");
+  assert.notEqual(one, other);
+  assert.ok(one.startsWith("herdr-"));
+  // The label is a name, not a path: it must be short enough to be one.
+  assert.ok(browser.tabLabel("github.com/o/r@feature/some-long-branch-name").length <= 48);
+  // Chrome-use takes letters, digits, a dash and an underscore only, and refuses a
+  // label that starts with anything else.
+  assert.ok(/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(browser.tabLabel("github.com/o/r#7")), "a name chrome-use takes");
+  assert.ok(/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(browser.tabLabel("github.com/o/r@feature/x")), "and for a branch too");
+});
+
+test("the tab of a pull request is found by its label", () => {
+  const tabs = browser.parseTabs(JSON.stringify({ data: { tabs: [
+    { tabId: "t2", label: "herdr-github-com-o-r-pr-7", url: "https://chatgpt.com/" },
+    { tabId: "t3", label: "herdr-github-com-o-r-pr-8", url: "https://chatgpt.com/" },
+  ] } }));
+  assert.equal(browser.tabLabelled(tabs, "herdr-github-com-o-r-pr-8")?.id, "t3");
+  assert.equal(browser.tabLabelled(tabs, "herdr-github-com-o-r-pr-9"), null);
+  assert.equal(browser.tabLabelled(tabs, ""), null);
+});
+

@@ -15,7 +15,7 @@
 
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, nextCommand, run, shared, setShared, layout, checking, window as app } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, nextCommand, run, shared, setShared, layout, checking, window as app, appHome } from "herdr";
 import Menu, { any, height } from "./menu.js";
 import Naming from "./naming.js";
 import BranchPicker, { missingUpstreamBadge } from "./review-base.js";
@@ -42,7 +42,10 @@ const ICON = (name) => `mods/${MOD}/${name}.svg`;
 const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 const CLAUDE = "#d97757";
 
-// ChatGPT review prompt. Override in settings.json: { "git_panel": { "chatgpt_prompt": "..." } }
+// ChatGPT review prompt. Override in the app's settings.json:
+//   { "git_panel": { "chatgpt_prompt": "..." } }
+// The file is read for it, not the app's settings(): that holds the keys the app knows, and
+// this key is not one of them.
 // Placeholders: {pr} = the pull request's link (the page where it would be made, when there is
 // none), {branch} = current branch.
 const CHATGPT_PROMPT = "review: {pr}. Напиши сразу все проблемы чтобы я починил их одним заходом. мб что-то отрефакторить, упростить что-то в архитектуре перед реализацией? есть ли какие-то стабильные поддерживаемые решения/библиотеки/инструменты которые уже решат мою задачу и мне не придется самому писать все это или хотя бы большую часть этого? Перепиши  план с учетом использование рефакторинга и готового. По этим замечаниям pr спланируй решение так, чтобы не внедрить этим решением новые medium/major blockes";
@@ -1109,16 +1112,38 @@ export default class GitPanel extends View {
   }
 
 
-  chatgptPrompt() {
-    const cfg = settings()?.git_panel;
-    const tpl = (cfg && typeof cfg === "object" && typeof cfg.chatgpt_prompt === "string" && cfg.chatgpt_prompt.trim())
-      ? cfg.chatgpt_prompt
-      : CHATGPT_PROMPT;
+  // The app's own settings, read from its file: the app's settings() holds the keys the app
+  // knows, and a mod's own key is not one of them. Read every time: the prompt is changed
+  // in that file, and the panel must not send the old one.
+  async appSettings() {
+    if (typeof readTextFile !== "function" || typeof appHome !== "function") return {};
+    try {
+      const text = await readTextFile(appHome() + "/settings.json");
+      const value = JSON.parse(text ?? "{}");
+      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    } catch { return {}; }
+  }
+
+  // The prompt of the review: the one from the app's settings.json, or the one here.
+  async chatgptPrompt() {
+    const fromFile = (await this.appSettings())?.git_panel?.chatgpt_prompt;
+    const fromApp = settings()?.git_panel?.chatgpt_prompt;
+    const tpl = [fromFile, fromApp].find((t) => typeof t === "string" && t.trim()) ?? CHATGPT_PROMPT;
     const h = this.current();
     const pr = this.root && h ? this.pullOf(h) : null;
     // The link, not the number: what is to be reviewed is on GitHub, and a name opens nothing.
     const link = hub.prLink(pr, this.hub?.repo, h?.name, this.published(h));
     return tpl.replaceAll("{pr}", link).replaceAll("{branch}", h?.name ?? "").replaceAll("<номер текущего gh pr>", link);
+  }
+
+  // The prompt, in the clipboard: to send it by hand, when the browser cannot.
+  copyPrompt(cx) {
+    cx.spawn(async (cx) => {
+      const text = await this.chatgptPrompt();
+      cx.write_to_clipboard(text);
+      this.say("The prompt is in the clipboard.");
+      cx.notify();
+    });
   }
 
   // The chat of this pull request: the same review, continued.
@@ -1213,9 +1238,9 @@ export default class GitPanel extends View {
   }
 
   // The link of the chat that was just made: the tab's URL, once it has one.
-  async chatUrl(session, cx) {
+  async chatUrl(session, tab, cx) {
     for (let i = 0; i < 3; i++) {
-      const u = await exec("chrome-use", [...session, "get", "url"], { timeout: 30000 });
+      const u = await exec("chrome-use", [...session, "--tab", tab, "get", "url"], { timeout: 30000 });
       const conversation = browser.conversationId(u.stdout ?? "");
       if (conversation) return browser.conversationUrl(conversation);
       await cx.sleep(700);
@@ -1225,55 +1250,62 @@ export default class GitPanel extends View {
 
   // The tabs of this session, as the browser knows them.
   async sessionTabs(session) {
-    const r = await exec("chrome-use", [...session, "tab", "list"], { timeout: 30000 });
+    const r = await exec("chrome-use", [...session, "--json", "tab", "list"], { timeout: 30000 });
     return r.code === 0 ? browser.parseTabs(r.stdout || "") : [];
   }
 
-  // The tab of a conversation: the one the session still has, or the session's
-  // own tab, taken to the address. A new tab is never made here: one pull
-  // request keeps one tab, however many times the review is sent.
-  async openTab(session, url) {
+  // The tab of this pull request: a tab of its own, so that two pull requests never share
+  // one tab. The tab is labelled with the pull request, and found again by that label.
+  async openTab(session, url, label) {
     const want = browser.conversationId(url);
-    const tab = browser.tabFor(await this.sessionTabs(session), url);
+    const tab = browser.tabLabelled(await this.sessionTabs(session), label);
     if (tab) {
-      const picked = await exec("chrome-use", [...session, "tab", "select", tab.id], { timeout: 30000 });
-      // The tab of the conversation is only the tab of the conversation while it
-      // is still there: a closed tab answers nothing, and a command against it
-      // fails in a way that looks like an empty page.
-      if (picked.code === 0) {
-        const alive = await exec("chrome-use", [...session, "get", "url"], { timeout: 30000 });
-        // The tab that was picked must really show this conversation: a tab of
-        // another chat is not the chat of this pull request.
-        if (alive.code === 0) {
-          const got = browser.conversationId(alive.stdout || "");
-          if (!want || got === want) return;
+      // The tab of this pull request, if it is still there: a closed tab answers nothing.
+      const alive = await exec("chrome-use", [...session, "--tab", tab.id, "get", "url"], { timeout: 30000 });
+      if (alive.code === 0) {
+        const there = String(alive.stdout || "").trim();
+        const got = browser.conversationId(there);
+        // The tab already holds the chat of this pull request (or is already on a new
+        // chat, when there is none to continue): it is used as it is.
+        if (want ? got === want : !got && /^https:\/\/(www\.)?chatgpt\.com\/?$/.test(there)) return tab.id;
+        // The tab is taken to the address of this chat: a new chat, or the chat that is
+        // to be continued. chrome-use's open always goes to the tab that is in front,
+        // so the tab of this pull request is put in front first.
+        const picked = await exec("chrome-use", [...session, "tab", "select", tab.id], { timeout: 30000 });
+        if (picked.code === 0) {
+          const moved = await exec("chrome-use", [...session, "open", url], { timeout: 60000 });
+          if (moved.code === 0) return tab.id;
+          throw new Error((moved.stderr || moved.stdout || "The tab of this pull request could not be opened.").trim().slice(0, 4000));
         }
       }
     }
-    // The tab that already shows this address is taken again, so a pull request
-    // keeps one tab however many times the review is sent.
-    const opened = await exec("chrome-use", [...session, "open", url, "--reuse-tab"], { timeout: 30000 });
-    if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use open failed").trim());
+    // A tab of its own for this pull request: never the tab of another one, and never the
+    // tab of the session that happens to be open.
+    const opened = await exec("chrome-use", [...session, "--json", "tab", "new", "--label", label, url], { timeout: 60000 });
+    if (opened.code !== 0) throw new Error((opened.stderr || opened.stdout || "chrome-use could not open a tab").trim().slice(0, 4000));
+    const id = browser.tabId(opened.stdout || "");
+    if (!id) throw new Error("The browser did not say which tab it opened for this pull request.");
+    return id;
   }
 
   // The prompt is sent by hand: the composer of the page is filled, and Enter
   // sends it. The adapter of chrome-use for ChatGPT is somebody else's and it
   // looks for a composer that the page does not have any more, so it says that
   // the session has no composer and sends nothing.
-  async sendPrompt(cx, session, text) {
-    const ready = await exec("chrome-use", [...session, "wait", COMPOSER], { timeout: 60000 });
+  async sendPrompt(cx, session, text, tab) {
+    const ready = await exec("chrome-use", [...session, "--tab", tab, "wait", COMPOSER], { timeout: 60000 });
     if (ready.code !== 0) throw new Error("ChatGPT did not show its composer: the chat did not load (ChatGPT is limiting it right now), or the account is not logged in.");
-    const filled = await exec("chrome-use", [...session, "fill", COMPOSER, text], { timeout: 60000 });
-    if (filled.code !== 0) throw new Error((filled.stderr || filled.stdout || "ChatGPT did not take the prompt.").trim().slice(0, 400));
-    const sent = await exec("chrome-use", [...session, "press", "Enter", "--selector", COMPOSER], { timeout: 30000 });
-    if (sent.code !== 0) throw new Error((sent.stderr || sent.stdout || "ChatGPT did not take the prompt.").trim().slice(0, 400));
+    const filled = await exec("chrome-use", [...session, "--tab", tab, "fill", COMPOSER, text], { timeout: 60000 });
+    if (filled.code !== 0) throw new Error((filled.stderr || filled.stdout || "ChatGPT did not take the prompt.").trim().slice(0, 4000));
+    const sent = await exec("chrome-use", [...session, "--tab", tab, "press", "Enter", "--selector", COMPOSER], { timeout: 30000 });
+    if (sent.code !== 0) throw new Error((sent.stderr || sent.stdout || "ChatGPT did not take the prompt.").trim().slice(0, 4000));
     // The composer is empty again: the prompt went to the chat and did not stay
     // in the box. The composer is read a few times: it is empty a moment after
     // Enter only when the page is quick. A composer that cannot be read says
     // nothing about the send - the prompt is not sent a second time on a
     // guess.
     for (let i = 0; i < 5; i++) {
-      const left = await this.composerText(session);
+      const left = await this.composerText(session, tab);
       if (left.status === "empty") return;
       if (left.status === "error") {
         throw new Error("The composer of ChatGPT could not be read: the prompt was sent, or it was not - look at the chat before you send it again.");
@@ -1286,11 +1318,11 @@ export default class GitPanel extends View {
   // What the composer holds right now: the text that was not sent. A composer
   // that could not be read is not an empty composer: the three answers are
   // told apart, because a failed check is not a proof that the box is empty.
-  async composerText(session) {
+  async composerText(session, tab) {
     // The answer is JSON in one line: chrome-use prints the result of the
     // expression as it is, so the text is written as JSON and read back as
     // JSON - a text with a line break in it stays one line.
-    const r = await exec("chrome-use", [...session, "eval", "(()=>{const e=document.querySelector('" + COMPOSER + "');return JSON.stringify({ok:!!e,text:e?e.innerText:''})})()"], { timeout: 30000 });
+    const r = await exec("chrome-use", [...session, "--tab", tab, "eval", "(()=>{const e=document.querySelector('" + COMPOSER + "');return JSON.stringify({ok:!!e,text:e?e.innerText:''})})()"], { timeout: 30000 });
     if (r.code !== 0) return { status: "error", text: "" };
     const line = String(r.stdout || "").trim().split("\n").at(-1) || "";
     let answer = null;
@@ -1302,7 +1334,6 @@ export default class GitPanel extends View {
 
   askChatGPT(cx, o = {}) {
     if (this.busy) return;
-    const text = this.chatgptPrompt();
     // The context of this review, fixed before anything is awaited: the branch can change
     // while the browser works, and the chat belongs to the pull request it was made for.
     const h = this.current();
@@ -1315,12 +1346,16 @@ export default class GitPanel extends View {
       key: chat.chatKey(chat.repoId(this.hub?.repo), pr, h?.name),
       session: browser.sessionName(this.root),
     };
+    // The tab of this pull request: a tab of its own, so that the review of one pull
+    // request never lands in the chat of another one.
+    const label = browser.tabLabel(ctx.key);
     this.busy = "chatgpt"; this.note = null; cx.notify();
     // The browser takes seconds, so the work outlives the click: it runs in a
     // task. The cx of a click is good for that call only, and holding it across
     // an await is what makes it stale.
     cx.spawn(async (cx) => {
       try {
+        const text = await this.chatgptPrompt();
         // The prompt is sent by hand: the composer of the page is filled and Enter
         // sends it. The account of the browser has to be logged in.
         // A session of this worktree's own: the review of one worktree must not
@@ -1331,16 +1366,16 @@ export default class GitPanel extends View {
         if (saved) {
           // The chat of the last review of this pull request: the review continues
           // there, in the tab that already holds it.
-          await this.openTab(session, saved.url);
-          await this.sendPrompt(cx, session, text);
+          const tab = await this.openTab(session, saved.url, label);
+          await this.sendPrompt(cx, session, text, tab);
           this.saveChat(ctx, saved.url);
           this.say("Sent to ChatGPT. The chat link is saved.");
         } else {
-          await this.openTab(session, "https://chatgpt.com/");
-          await this.sendPrompt(cx, session, text);
+          const tab = await this.openTab(session, "https://chatgpt.com/", label);
+          await this.sendPrompt(cx, session, text, tab);
           // The link of the new chat, for the next review of this pull request. Not having it
           // is not a failed send: the review is sent, and only the link to continue is lost.
-          const url = await this.chatUrl(session, cx);
+          const url = await this.chatUrl(session, tab, cx);
           if (url) { this.saveChat(ctx, url); this.say("Sent to ChatGPT. The chat link is saved."); }
           else this.say("Sent to ChatGPT, but the link to continue the chat was not saved.");
         }
@@ -1375,6 +1410,8 @@ export default class GitPanel extends View {
         .child(div().flex_1())
         .when(Boolean(this.root), (e) => e
           .child(this.button(t, "git-chatgpt", ICON("open"), this.savedChat() ? `Continue the chat: ${this.savedChat().url}` : "Send PR review prompt to ChatGPT", (cx) => this.askChatGPT(cx), { spin: this.busy === "chatgpt", off: !this.root }))
+          // The prompt itself, to send it by hand: the browser may not take it.
+          .child(this.button(t, "git-chatgpt-copy", ICON("copy"), "Copy the prompt, to send it to ChatGPT by hand", (cx) => this.copyPrompt(cx), { off: !this.root }))
           // The saved chat is forgotten: the next review starts a new one.
           .when(Boolean(this.savedChat()), (e) => e.child(this.button(t, "git-chatgpt-new", CHROME("plus"), "Start a new chat: the saved one is forgotten", (cx) => this.askChatGPT(cx, { fresh: true }), { label: "New chat", spin: this.busy === "chatgpt" })))
           .child(this.button(t, "git-fetch", ICON("fetch"), "Fetch every remote", (cx) => this.ask({ op: "fetch" }, cx), { spin: this.busy === "fetch" }))
@@ -1398,8 +1435,15 @@ export default class GitPanel extends View {
       .when(Boolean(this.note), (e) => e.child(h_flex().id("git-note").px(14).py(5).gap(8).items_start().text_size(11.5)
         .text_color(this.note?.error ? t.ansi1 : t.muted)
         .child(div().flex_1().min_w(0).child(this.note?.error ?? this.note?.text ?? ""))
-        .when(Boolean(this.note?.error), (x) => x.child(div().id("git-note-x").flex_none().cursor_pointer().text_color(t.dim).hover((s) => s.text_color(t.foreground))
-          .on_click((_e, cx) => { this.note = null; cx.notify(); }).child("✕")))));
+        .when(Boolean(this.note?.error), (x) => x.child(h_flex().flex_none().gap(8).items_center()
+          // The error, to be read elsewhere: it is not a text that can be picked here.
+          .child(this.button(t, "git-note-copy", ICON("copy"), "Copy the error", (cx) => {
+            cx.write_to_clipboard(String(this.note?.error ?? ""));
+            this.note = { ...this.note, copied: true };
+            cx.notify();
+          }, { label: this.note?.copied ? "Copied" : null }))
+          .child(div().id("git-note-x").cursor_pointer().text_color(t.dim).hover((s) => s.text_color(t.foreground))
+            .on_click((_e, cx) => { this.note = null; cx.notify(); }).child("✕"))))));
   }
 
   // One of the folder's repositories in the strip: its name, a dot when it has changes, and

@@ -6,8 +6,15 @@ import { view, functionsFrom, events } from "../../../../docs/tests/mod-view.mjs
 
 const main = new URL("./main.js", import.meta.url);
 const chat = functionsFrom(new URL("./chat.js", import.meta.url), {}, ["chatKey", "chatOf", "chatOfKey", "repoId", "readChats", "mergeChats", "pruneChats", "readGone", "mergeGone", "applyGone", "WEEK", "KEY", "GONE_KEY"]);
-const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabFor"]);
+const browser = functionsFrom(new URL("./browser.js", import.meta.url), {}, ["sessionName", "conversationId", "conversationUrl", "parseTabs", "tabId", "tabLabel", "tabLabelled"]);
 const hubApi = functionsFrom(new URL("./hub.js", import.meta.url), {}, ["prLink"]);
+
+// The pull request the tests are about, and the tab of its own in the browser.
+const PR = "github.com/o/r#7";
+const LABEL = browser.tabLabel(PR);
+const CONVERSATION = "6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d";
+// The tabs of the session, as the browser lists them.
+const tabs = (url) => JSON.stringify({ data: { tabs: [{ tabId: "t2", label: LABEL, url }] } });
 
 function storage() {
   const store = {};
@@ -79,7 +86,7 @@ test("the review of one pull request goes on in one tab", async () => {
   const conversation = "6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d";
   const exec = async (command, args) => {
     calls.push([command, ...args].join(" "));
-    if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] Review - https://chatgpt.com/c/${conversation}\n`, stderr: "" };
+    if (args.includes("list")) return { code: 0, stdout: tabs(`https://chatgpt.com/c/${conversation}`), stderr: "" };
     // The composer is read with eval: chrome-use prints the answer as JSON, and an
     // empty composer is an empty string.
     if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
@@ -96,8 +103,8 @@ test("the review of one pull request goes on in one tab", async () => {
   mod.askChatGPT(cx);
   await settle();
   // The same pull request, the same chat, the same tab: a click is not a new tab.
-  assert.ok(!calls.some((c) => c.includes("--new-tab")), "no new tab");
-  assert.ok(calls.some((c) => c.includes("tab select t2")), "the tab that holds the chat is used");
+  assert.ok(!calls.some((c) => c.includes("tab new")), "no new tab");
+  assert.ok(calls.some((c) => c.includes("--tab t2 get url")), "the tab that holds the chat is used");
   assert.ok(!calls.some((c) => c.includes("open ")), "the tab that holds the chat is not opened again");
   // The prompt is sent by hand: the composer of the page is filled and Enter sends it.
   assert.ok(calls.some((c) => c.includes("wait div[role=")), "the page is waited for");
@@ -112,8 +119,7 @@ test("a chat that does not load is said so, and nothing is sent", async () => {
   const conversation = "6aa20b3f-c6fc-83e8-9007-e1e3d3a8eb3d";
   const exec = async (command, args) => {
     calls.push([command, ...args].join(" "));
-    if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] Review - https://chatgpt.com/c/${conversation}
-`, stderr: "" };
+    if (args.includes("list")) return { code: 0, stdout: tabs(`https://chatgpt.com/c/${conversation}`), stderr: "" };
     // The page of the chat does not load: there is no composer to write into.
     if (args.includes("wait")) return { code: 1, stdout: "", stderr: "Wait timed out after 25000ms" };
     return { code: 0, stdout: "", stderr: "" };
@@ -135,7 +141,7 @@ test("a composer that cannot be read is not a send that worked", async () => {
   const calls = [];
   const exec = async (command, args) => {
     calls.push([command, ...args].join(" "));
-    if (args.includes("list")) return { code: 0, stdout: "", stderr: "" };
+    if (args.includes("list")) return { code: 0, stdout: tabs(`https://chatgpt.com/c/${CONVERSATION}`), stderr: "" };
     // The composer cannot be read: a failed check says nothing about the send.
     if (args.includes("eval")) return { code: 1, stdout: "", stderr: "eval failed" };
     return { code: 0, stdout: "", stderr: "" };
@@ -155,7 +161,7 @@ test("a composer that still holds the prompt is not a send that worked", async (
   const calls = [];
   const exec = async (command, args) => {
     calls.push([command, ...args].join(" "));
-    if (args.includes("list")) return { code: 0, stdout: "", stderr: "" };
+    if (args.includes("list")) return { code: 0, stdout: tabs(`https://chatgpt.com/c/${CONVERSATION}`), stderr: "" };
     // The prompt is still in the box: ChatGPT did not send it.
     if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":"the prompt"}', stderr: "" };
     return { code: 0, stdout: "", stderr: "" };
@@ -203,7 +209,7 @@ test("a tab that shows another chat is not the chat of the pull request", async 
   const other = "11111111-2222-3333-4444-555555555555";
   const exec = async (command, args) => {
     calls.push([command, ...args].join(" "));
-    if (args.includes("list")) return { code: 0, stdout: `  [t2] [created] Review - https://chatgpt.com/c/${conversation}\n`, stderr: "" };
+    if (args.includes("list")) return { code: 0, stdout: tabs(`https://chatgpt.com/c/${conversation}`), stderr: "" };
     if (args.includes("eval")) return { code: 0, stdout: '{"ok":true,"text":""}', stderr: "" };
     // The tab that was picked shows another chat.
     if (args.includes("get")) return { code: 0, stdout: `https://chatgpt.com/c/${other}`, stderr: "" };
@@ -218,5 +224,8 @@ test("a tab that shows another chat is not the chat of the pull request", async 
   mod.askChatGPT(cx);
   await settle();
   assert.ok(calls.some((c) => c.includes("open https://chatgpt.com/c/" + conversation)), "the address of the chat is opened again");
-  assert.ok(calls.some((c) => c.includes("--reuse-tab")), "and it is the same tab, not a new one");
+  // chrome-use's open always goes to the tab that is in front: the tab of this pull
+  // request is put in front first, and no other tab is touched.
+  assert.ok(calls.some((c) => c.includes("tab select t2")), "the tab of this pull request is put in front");
+  assert.ok(!calls.some((c) => c.includes("tab new")), "and it is not a new tab");
 });
