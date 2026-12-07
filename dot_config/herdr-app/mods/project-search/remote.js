@@ -2,39 +2,121 @@
 // text goes there as arguments of a shell script, run with `sh` through `exec(..., { on })`.
 // Nothing is installed there: the script travels with every call.
 //
-// As with writeTextFile, a save is refused when the file is no longer what was read:
-//   1. `look`: the file's checksum (`cksum`: POSIX, so everywhere) and its text, in one call.
-//      The text must be the text the editor began from, or the save is stale.
-//   2. The new text goes into a file next to it, in pieces: one argument can't hold more than
-//      about 128 KB on Linux.
-//   3. With the last piece, the file must still have that checksum. Then its content is
-//      replaced by the new text and the file next to it is removed.
-// The content is written into the file, not moved over it: the file keeps its mode, its owner
-// and what links to it (a script stays executable, a symlink stays a link). Between the check
-// and the write nothing holds the file, so a change landing in that instant is lost: an instant,
-// where writeTextFile has none.
+// The file is written as a whole or not at all. The new text is put in a file next to it, and
+// only when it is complete does it take the place of the old one, in one step (a rename). The
+// file that was read is kept as a copy, byte for byte, and the file is compared with that copy
+// before the rename: if it is no longer what was read, the save is stale and nothing is
+// written. That comparison is the whole check -- a checksum is 32 bits and says nothing about
+// the bytes.
+//
+//   1. `look`: the file is copied next to it and the copy is sent back. The copy is what the
+//      new text is compared with, and later with the file as it is.
+//   2. The new text goes into another file next to it, in pieces: one argument can't hold more
+//      than about 128 KB on Linux.
+//   3. `done`: the file is copied again and compared with the copy of step 1. If it is the
+//      same, the new text is written into that copy and the copy takes the name of the file,
+//      in one step, so the file is never half written. If it is not the same, the save is
+//      stale (17) and nothing is written.
+//   4. `drop`: every file this save made is removed. It is called when a save fails.
+//
+// A file that is a link to another file is written through the link: the link stays a link and
+// the file it points at is the one that is written. The mode and the owner of that file are
+// kept; what pointed at it (a hard link) does not follow it to the new file.
+//
+// Two saves of the same file at the same time: the one that comes second finds the file
+// changed and is stale. That holds for saves that follow this protocol, which take a lock on
+// the file while they write. Another program writing the file in the very instant of the
+// rename is held by nothing, as it is not held by writeTextFile either.
 import { exec } from "herdr";
 
-// $1: look | part | done   $2: the file   $3: the file next to it   $4: a piece of text
-// $5: the checksum the file must still have, or "absent"   $6: 1 for the first piece
+// $1: look | part | done | drop   $2: the file   $3: the id of this save
+// $4: a piece of text   $5: 1 for the first piece
 // 17: the file is not what was expected.
 const SCRIPT = `
+# The file a link points at: a link is never written over, the file it points at is.
+resolve() {
+  p=$1
+  n=0
+  while [ -L "$p" ] && [ "$n" -lt 40 ]; do
+    t=$(readlink "$p") || return 1
+    case $t in
+      /*) p=$t ;;
+      *) p=\${p%/*}/$t ;;
+    esac
+    n=$((n + 1))
+  done
+  printf %s "$p"
+}
+# The files of this save: beside the file, so that a rename takes its place in one step.
+paths() {
+  d=\${1%/*}
+  [ -n "$d" ] || d=/
+  b=\${1##*/}
+  new=$d/.$b.herdr-$2.new
+  orig=$d/.$b.herdr-$2.orig
+  stage=$d/.$b.herdr-$2.stage
+}
+# A save that is interrupted leaves nothing of itself behind.
+cleanup() { rm -f "$new" "$orig" "$stage"; }
 case "$1" in
 look)
-  if [ -e "$2" ] || [ -L "$2" ]; then cksum < "$2" && cat "$2"; else echo absent; fi ;;
+  dst=$2
+  if [ -L "$dst" ]; then dst=$(resolve "$dst") || exit 1; fi
+  paths "$dst" "$3"
+  trap 'cleanup; exit 130' INT
+  trap 'cleanup; exit 143' TERM
+  trap 'cleanup; exit 129' HUP
+  rm -f "$orig"
+  if [ -e "$dst" ]; then
+    cat -- "$dst" > "$orig" || { cleanup; exit 1; }
+    printf 'present %s\n' "$dst"
+    cat -- "$orig"
+  else
+    printf 'absent %s\n' "$dst"
+  fi ;;
 part|done)
-  if [ "$6" = 1 ]; then : > "$3" || exit 1; fi
-  printf %s "$4" >> "$3" || { rm -f "$3"; exit 1; }
+  dst=$2
+  if [ -L "$dst" ]; then dst=$(resolve "$dst") || exit 1; fi
+  paths "$dst" "$3"
+  trap 'cleanup; exit 130' INT
+  trap 'cleanup; exit 143' TERM
+  trap 'cleanup; exit 129' HUP
+  if [ "$5" = 1 ]; then : > "$new" || exit 1; fi
+  printf %s "$4" >> "$new" || { cleanup; exit 1; }
   [ "$1" = part ] && exit 0
-  if [ "$5" = absent ]; then
-    if [ -e "$2" ] || [ -L "$2" ]; then rm -f "$3"; exit 17; fi
-  elif [ ! -f "$2" ] || [ "$(cksum < "$2")" != "$5" ]; then rm -f "$3"; exit 17
+  # The file is held while it is written, so that two saves of it at once cannot both write.
+  lockdir=\${TMPDIR:-/tmp}
+  lock=$lockdir/herdr-$(printf %s "$dst" | cksum | cut -d " " -f 1).lock
+  if [ -w "$lockdir" ] && command -v flock >/dev/null 2>&1; then
+    exec 9>"$lock" || exit 1
+    flock -x 9 || exit 1
   fi
-  cat "$3" > "$2"; code=$?
-  rm -f "$3"
-  exit $code ;;
+  if [ -e "$orig" ]; then
+    # It was there when it was read: it must be the same now, byte for byte.
+    if ! cp -p -- "$dst" "$stage" 2>/dev/null && ! cp -- "$dst" "$stage" 2>/dev/null; then
+      cleanup
+      if [ -e "$dst" ] || [ -L "$dst" ]; then exit 1; fi
+      exit 17
+    fi
+    cmp -s -- "$stage" "$orig" || { rm -f "$stage"; exit 17; }
+    # The text is the same as what is there: nothing to write, and the file keeps its time.
+    if cmp -s -- "$stage" "$new"; then cleanup; exit 0; fi
+    cat -- "$new" > "$stage" || { cleanup; exit 1; }
+    mv -- "$stage" "$dst" || { cleanup; exit 1; }
+  else
+    # It was not there when it was read: it must not be there now.
+    if [ -e "$dst" ] || [ -L "$dst" ]; then exit 17; fi
+    cp -- "$new" "$stage" || { cleanup; exit 1; }
+    # The name is claimed with a link, which fails when the name is taken.
+    ln -- "$stage" "$dst" 2>/dev/null || { rm -f "$stage"; exit 17; }
+  fi
+  cleanup
+  exit 0 ;;
 drop)
-  rm -f "$3" ;;
+  dst=$2
+  if [ -L "$dst" ]; then dst=$(resolve "$dst") || dst=$2; fi
+  paths "$dst" "$3"
+  cleanup ;;
 esac`;
 
 // UTF-16 units a piece: at most three bytes each, so under the limit of one argument.
@@ -61,26 +143,30 @@ export class Stale extends Error {
   constructor() { super("The file changed on the other machine while it was being saved"); }
 }
 
+// The files of a save are removed, whatever went wrong: they are beside the file, and hidden.
+const drop = async (on, path, id) => { try { await run(on, "drop", path, id); } catch { } };
+
 // Writes `text` to `path` on the machine `on`, if the file there is still `expected` (its
 // text; null: there must be no file). Throws Stale when it is not, an Error when it can't.
 export async function write(path, on, text, expected) {
-  const seen = await run(on, "look", path);
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const seen = await run(on, "look", path, id);
   if (seen.code !== 0) throw new Error(seen.stderr.trim() || "The file can't be read");
   const br = seen.stdout.indexOf("\n");
-  const sum = (br < 0 ? seen.stdout : seen.stdout.slice(0, br)).trim();
-  if (sum === "absent" ? expected !== null : expected === null || seen.stdout.slice(br + 1) !== expected) throw new Stale();
-  const slash = path.lastIndexOf("/");
-  const beside = `${path.slice(0, slash + 1)}.${path.slice(slash + 1)}.herdr-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const head = (br < 0 ? seen.stdout : seen.stdout.slice(0, br)).trim();
+  const body = br < 0 ? "" : seen.stdout.slice(br + 1);
+  const at = head.indexOf(" ");
+  const kind = at < 0 ? head : head.slice(0, at);
+  // Where the text goes: the file, or the file it is a link to.
+  const target = at < 0 ? path : head.slice(at + 1);
+  if (kind === "absent" ? expected !== null : expected === null || body !== expected) throw new Stale();
   const parts = pieces(text);
   for (let i = 0; i < parts.length; i++) {
     const last = i === parts.length - 1;
     let r;
-    try { r = await run(on, last ? "done" : "part", path, beside, parts[i], sum, i === 0 ? "1" : "0"); }
-    catch (e) { run(on, "drop", path, beside).catch(() => {}); throw e; }
-    if (r.code === 17) throw new Stale();
-    if (r.code !== 0) {
-      if (!last) run(on, "drop", path, beside).catch(() => {});
-      throw new Error(r.stderr.trim() || "The file can't be written");
-    }
+    try { r = await run(on, last ? "done" : "part", target, id, parts[i], i === 0 ? "1" : "0"); }
+    catch (e) { await drop(on, target, id); throw e; }
+    if (r.code === 17) { await drop(on, target, id); throw new Stale(); }
+    if (r.code !== 0) { await drop(on, target, id); throw new Error(r.stderr.trim() || "The file can't be written"); }
   }
 }

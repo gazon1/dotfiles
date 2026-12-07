@@ -1280,7 +1280,7 @@
         "naming.js": "4cfd8281ab18822e6fb89c214f543035a565a190",
         "navigation.test.mjs": "59d61bae4c0756786ad9624806dcfca44e58274e",
         "open.svg": "c99f769bf46650e7a858c42a2397a9d2cac15845",
-        "ops.js": "4a265716384d56f578cc3c60d8ad79874c85bf57",
+        "ops.js": "3fe9982d1f5d1b8a5506218b596e873174186369",
         "reveal.svg": "6b2b185816c9e97278c9a3adda5b50464ea12a4c",
         "shortcut.js": "28b6c2347f308421e35ba06749810b509d327d27",
         "trash.svg": "e810243483705c172b80a5cf2ea044cd77cc589a"
@@ -1295,7 +1295,8 @@
       ],
       "kind": "mod",
       "modified": [
-        "menu.js"
+        "menu.js",
+        "ops.js"
       ],
       "name": "file-explorer",
       "path": "packages/file-explorer/mods/file-explorer",
@@ -1358,7 +1359,7 @@
         "more.svg": "49cd9048ae7a4e75cf99e08e6192401aa8dd7b1b",
         "ops.js": "5e3d97ccc5b7f7f8ae90a29044fa5b9251f9d1ad",
         "refresh.svg": "d3750eb797dc5d965bbcaf319bddf07687a5b5a0",
-        "remote.js": "c5b5f5a5b854cc1de4c4dd60335fa4ac5cf7c360",
+        "remote.js": "ab8ea2296a2ff2b12682bf906ca9ba354e6b86b4",
         "replace-all.svg": "07de3aa93f3ae0eef7fbf317ecb7c9a8d4541006",
         "replace.svg": "9f82f96ee4420bc6268738c7f825d618ca7bfc80",
         "search.js": "58c05ad1dff05408048d4f0af71b585ccbcece19"
@@ -1432,7 +1433,9 @@
         }
       ],
       "kind": "mod",
-      "modified": [],
+      "modified": [
+        "remote.js"
+      ],
       "name": "project-search",
       "path": "packages/project-search/mods/project-search",
       "source": "stefanoginella/herdr-powertools"

@@ -65,9 +65,65 @@ export function nameError(name) {
   return null;
 }
 
-// Never onto something else: 17. Only a change of case ($3) may find its target there, and
-// only as the same file (`-ef`), which is what it finds where names ignore case.
-const MOVE = 'if { [ -e "$2" ] || [ -L "$2" ]; } && ! { [ "$3" = case ] && [ "$1" -ef "$2" ]; }; then exit 17; fi; [ -e "$1" ] || [ -L "$1" ] || exit 18; mv -- "$1" "$2"';
+// Never onto something else: 17. The name is claimed, not checked: a link fails when the name
+// is taken, so a name that appears between the check and the move is not overwritten. The check
+// is only there for the message. Only a change of case ($3) may find its target there, and
+// only as the same file (`-ef`), which is what it finds where names ignore case: that one is
+// moved aside and linked to its own name, so the name is claimed there too.
+// A folder, or a move to another disk, cannot be linked: it is moved with `mv -n`, which does
+// not overwrite either. What was moved is checked at the end, not the exit code: the file must
+// be there and the source must be gone (19). A folder that takes the name in between is put
+// back where it came from: the file is never left inside it.
+const MOVE = [
+  'src=$1; dst=$2; mode=$3',
+  'name=${src##*/}',
+  'if [ -e "$dst" ] || [ -L "$dst" ]; then',
+  '  if ! { [ "$mode" = case ] && [ "$src" -ef "$dst" ]; }; then exit 17; fi',
+  'fi',
+  '[ -e "$src" ] || [ -L "$src" ] || exit 18',
+  'folder=0; [ -d "$src" ] && [ ! -L "$src" ] && folder=1',
+  '# A file that a folder took in between goes back where it came from.',
+  'back() { if [ -e "$dst/$1" ]; then mv -n -- "$dst/$1" "$src" 2>/dev/null; fi; }',
+  'if [ "$mode" = case ] && [ "$src" -ef "$dst" ]; then',
+  '  dir=${dst%/*}',
+  '  [ "$dir" = "$dst" ] && dir=.',
+  '  side=$(mktemp -d "$dir/.herdr-move-XXXXXX") || exit 19',
+  '  held=$side/held',
+  '  mv -- "$src" "$held" || { rm -rf -- "$side"; exit 19; }',
+  '  if ln -- "$held" "$dst" 2>/dev/null; then',
+  '    rm -rf -- "$side"',
+  '  elif mv -n -- "$held" "$dst" 2>/dev/null && [ ! -e "$held" ] && [ ! -L "$held" ] && [ ! -d "$dst" ]; then',
+  '    rm -rf -- "$side"',
+  '  else',
+  '    if ln -- "$held" "$src" 2>/dev/null; then rm -rf -- "$side"; exit 17; fi',
+  '    if mv -n -- "$held" "$src" 2>/dev/null && [ ! -e "$held" ] && [ ! -L "$held" ]; then rm -rf -- "$side"; exit 17; fi',
+  '    back held',
+  '    if [ -e "$held" ]; then echo "The file is now at $held" >&2; exit 19; fi',
+  '    if [ -e "$dst/held" ]; then echo "The file is now at $dst/held" >&2; exit 19; fi',
+  '    rm -rf -- "$side"; exit 17',
+  '  fi',
+  '  [ -e "$dst" ] || [ -L "$dst" ] || exit 19',
+  '  exit 0',
+  'fi',
+  'if ln -- "$src" "$dst" 2>/dev/null; then',
+  '  rm -- "$src" || { rm -f -- "$dst"; exit 19; }',
+  'else',
+  '  if [ -e "$dst" ] || [ -L "$dst" ]; then exit 17; fi',
+  '  mv -n -- "$src" "$dst" || exit 19',
+  '  if [ -e "$src" ] || [ -L "$src" ]; then',
+  '    if [ -e "$dst" ] || [ -L "$dst" ]; then exit 17; fi',
+  '    exit 19',
+  '  fi',
+  '  # A folder took the name in between: the file is put back where it came from.',
+  '  if [ "$folder" = 0 ] && [ -d "$dst" ]; then',
+  '    back "$name"',
+  '    if [ -e "$dst/$name" ]; then echo "The file is now at $dst/$name" >&2; fi',
+  '    exit 19',
+  '  fi',
+  'fi',
+  '[ -e "$dst" ] || [ -L "$dst" ] || exit 19',
+  'exit 0',
+].join("\n");
 
 // A new, empty file at $1, or a folder ($3 = dir), in the folder $2 (gone: 20). Never onto
 // something else (17): the check is for the message, and `mkdir` and the no-clobber create are
