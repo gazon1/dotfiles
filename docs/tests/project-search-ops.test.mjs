@@ -2,7 +2,7 @@
 // that could not look everywhere. The shell is run as the app runs it, with ripgrep itself.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { functionsFrom } from "./mod-view.mjs";
@@ -234,5 +234,53 @@ test("stopping one search leaves another alone", async () => {
     assert.equal(alive(pidB), true, "the other search is still at work");
     await runner.stop("tokentwo", null);
     await two;
+  } finally { process.env.PATH = path; }
+});
+
+test("a search that is stopped before it writes its number does not begin", async () => {
+  const dir = scratch("search");
+  writeFileSync(join(dir, "a.txt"), "hello there\n");
+  const mark = scratch("mark");
+  const fake = fakeRg(mark);
+  // The search is late to start: the window between the folder of the search and the number
+  // of its group is wide open, and the stop lands in it.
+  const setsid = execSync("command -v setsid").toString().trim();
+  writeFileSync(join(fake, "setsid"), `#!/bin/sh
+sleep 0.3
+exec ${setsid} "$@"
+`);
+  chmodSync(join(fake, "setsid"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${fake}:${path}`;
+  try {
+    const search = runner.find(dir, null, options, () => false, "lateone");
+    await runner.stop("lateone", null);
+    await search;
+    assert.equal(existsSync(join(mark, "pid")), false, "ripgrep never began");
+  } finally { process.env.PATH = path; }
+});
+
+test("a search that is stopped at once leaves nothing running", async () => {
+  const dir = scratch("search");
+  writeFileSync(join(dir, "a.txt"), "hello there\n");
+  const path = process.env.PATH;
+  try {
+    // The stop comes right after the search starts, without waiting for anything: the search
+    // may not have made its folder yet, and may not have written its number. It is stopped
+    // all the same. It is done again and again, to catch the race.
+    for (let i = 0; i < 20; i++) {
+      const mark = scratch("mark");
+      const fake = fakeRg(mark);
+      process.env.PATH = `${fake}:${path}`;
+      const search = runner.find(dir, null, options, () => false, `race${i}`);
+      await runner.stop(`race${i}`, null);
+      await search;
+      if (existsSync(join(mark, "pid"))) {
+        const pid = Number(readFileSync(join(mark, "pid"), "utf8").trim());
+        const child = Number(readFileSync(join(mark, "child"), "utf8").trim());
+        assert.equal(alive(pid), false, "ripgrep is gone");
+        assert.equal(alive(child), false, "what ripgrep started is gone too");
+      }
+    }
   } finally { process.env.PATH = path; }
 });
