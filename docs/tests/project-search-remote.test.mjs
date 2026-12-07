@@ -74,6 +74,17 @@ test("a file that changed after it was read is not written over", async () => {
   assert.deepEqual(leftovers(dir), []);
 });
 
+test("a file that was already changed when the save starts leaves nothing behind", async () => {
+  const dir = scratch("remote");
+  const file = join(dir, "a.txt");
+  write_(file, "somebody else");
+  // The file is not what the editor read before the save started: the save is stale, and the
+  // copy that was made of the file to compare it with is removed.
+  await assert.rejects(() => write(file, null, "new", "old"), Stale);
+  assert.equal(read(file), "somebody else");
+  assert.deepEqual(leftovers(dir), []);
+});
+
 test("a file that was made after it was read is not written over", async () => {
   const dir = scratch("remote");
   const file = join(dir, "a.txt");

@@ -99,6 +99,29 @@ exec /bin/mv "$@"
   assert.equal(existsSync(join(dir, "b.txt", "a.txt")), false);
 });
 
+test("a folder that takes the name in between does not swallow the file", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "SOURCE");
+  // A folder takes the name at the very moment the link claims it: the link goes inside the
+  // folder, and comes out again -- the file is not left there, and the name is not ours.
+  const fake = scratch("fake");
+  write(join(fake, "ln"), `#!/bin/sh
+home=$(dirname "$0")
+if [ ! -e "$home/.used" ]; then
+  touch "$home/.used"
+  for a in "$@"; do last=$a; done
+  mkdir -p "$last"
+fi
+exec /bin/ln "$@"
+`);
+  chmodSync(join(fake, "ln"), 0o755);
+  path = `${fake}:${process.env.PATH}`;
+  try { const done = await moved(dir, "a.txt", "b.txt"); assert.match(done.error ?? "", /already exists/); }
+  finally { path = process.env.PATH; }
+  assert.equal(read(join(dir, "a.txt")), "SOURCE");
+  assert.deepEqual(readdirSync(join(dir, "b.txt")), []);
+});
+
 test("a change of case on a disk that ignores case keeps the file", async () => {
   // Where names ignore case, the target name is the file's own name in another spelling:
   // the file is moved aside and linked to its own name, so the name is claimed there too.
@@ -110,6 +133,39 @@ test("a change of case on a disk that ignores case keeps the file", async () => 
   assert.equal(done.code, 0);
   assert.equal(read(join(dir, "a.txt")), "hello");
   assert.deepEqual(readdirSync(dir), ["a.txt"]);
+});
+
+test("a folder that takes the name in between does not swallow a change of case", async () => {
+  // Where names ignore case, the old name and the new one are the same name: the file is moved
+  // aside first, and a folder that takes the name in between takes both. The file comes out of
+  // it, into a folder of its own, and says where it is: it is never left inside the folder.
+  const dir = scratch("explorer");
+  await moved(dir, "a.txt", "b.txt");
+  const script = ran.at(-1)[1];
+  write(join(dir, "a.txt"), "hello");
+  const fake = scratch("fake");
+  write(join(fake, "mv"), `#!/bin/sh
+home=$(dirname "$0")
+[ "$1" = "--" ] && shift
+if [ ! -e "$home/.used" ]; then
+  touch "$home/.used"
+  /bin/mv "$@"
+  mkdir -p "$1"
+  exit 0
+fi
+exec /bin/mv "$@"
+`);
+  chmodSync(join(fake, "mv"), 0o755);
+  let done;
+  done = sh(script, [join(dir, "a.txt"), join(dir, "a.txt"), "case"], { env: { ...process.env, PATH: `${fake}:${process.env.PATH}` } });
+  assert.equal(done.code, 19);
+  assert.match(done.stderr, /now at/);
+  // The folder that took the name holds nothing of ours.
+  assert.deepEqual(readdirSync(join(dir, "a.txt")), []);
+  // The text is not lost: it is where the move says it is.
+  const where = done.stderr.match(/now at (.+)/)?.[1]?.trim();
+  assert.ok(where, "the move says where the file is");
+  assert.equal(read(where), "hello");
 });
 
 test("a folder is moved, and what is in it goes with it", async () => {

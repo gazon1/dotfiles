@@ -114,6 +114,7 @@ part|done)
   flock -x 9 || exit 1
   if [ -e "$orig" ]; then
     # It was there when it was read: it must be the same now, byte for byte.
+    if [ -d "$dst" ]; then cleanup; exit 17; fi
     if ! cp -p -- "$dst" "$stage" 2>/dev/null && ! cp -- "$dst" "$stage" 2>/dev/null; then
       cleanup
       if [ -e "$dst" ] || [ -L "$dst" ]; then exit 1; fi
@@ -196,7 +197,11 @@ export async function write(path, on, text, expected) {
   const kind = at < 0 ? head : head.slice(0, at);
   // Where the text goes: the file, or the file it is a link to.
   const target = at < 0 ? path : head.slice(at + 1);
-  if (kind === "absent" ? expected !== null : expected === null || body !== expected) throw new Stale();
+  // The file is not what was expected: it is stale, and nothing of this save is left behind.
+  if (kind === "absent" ? expected !== null : expected === null || body !== expected) {
+    await drop(on, target, id);
+    throw new Stale();
+  }
   const parts = pieces(text);
   for (let i = 0; i < parts.length; i++) {
     const last = i === parts.length - 1;
