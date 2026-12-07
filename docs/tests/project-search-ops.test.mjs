@@ -23,6 +23,10 @@ const { find, stop } = functionsFrom(OPS, host, ["find", "stop"]);
 // A search of a folder, with what is asked for and nothing else.
 const ask = (root, o) => find(root, null, { query: "hello", cs: false, word: false, regex: false, ignored: false, include: "", exclude: "", replacing: false, to: "", ...o }, () => false, "test-token");
 
+// The temporary folder is put back the way it was: one that was not set is unset again, and
+// not left as the string "undefined" - the next scratch() would then fail.
+const restoreTmp = (before) => { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; };
+
 test("a search finds what is there", async () => {
   const dir = scratch("search");
   writeFileSync(join(dir, "a.txt"), "hello there\n");
@@ -130,7 +134,7 @@ test("the files of a search are in a folder of their own, and stopping it takes 
   symlinkSync(victim, other);
   const before = process.env.TMPDIR;
   process.env.TMPDIR = home;
-  try { await stop(token, null); } finally { process.env.TMPDIR = before; }
+  try { await stop(token, null); } finally { restoreTmp(before); }
   assert.equal(existsSync(mine), false, "the folder of the search is gone");
   assert.equal(existsSync(other), true, "a link is not followed, and not removed");
   assert.equal(readFileSync(join(victim, "keep"), "utf8"), "keep me");
@@ -142,7 +146,7 @@ test("a search leaves nothing of itself behind", async () => {
   writeFileSync(join(dir, "a.txt"), "hello there\n");
   const before = process.env.TMPDIR;
   process.env.TMPDIR = home;
-  try { await ask(dir, {}); } finally { process.env.TMPDIR = before; }
+  try { await ask(dir, {}); } finally { restoreTmp(before); }
   assert.deepEqual(readdirSync(home).filter((n) => n.startsWith("herdr-project-search")), []);
 });
 

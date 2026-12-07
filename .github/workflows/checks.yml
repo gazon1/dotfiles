@@ -29,6 +29,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
+      # The Search and the Explorer run ripgrep themselves, and the runner has none.
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
       - name: Run every mod's tests
         run: npm test
       - name: Check that the shell of the mods parses

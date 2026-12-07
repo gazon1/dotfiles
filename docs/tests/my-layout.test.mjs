@@ -3,9 +3,12 @@
 // own, and the agents list of our own.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
-const layout = JSON.parse(readFileSync(new URL("../../dot_config/herdr-app/layouts/my-layout.json", import.meta.url), "utf8"));
+const layouts = new URL("../../dot_config/herdr-app/layouts/", import.meta.url);
+const layout = JSON.parse(readFileSync(new URL("my-layout.json", layouts), "utf8"));
+const edited = JSON.parse(readFileSync(new URL("main-edited.json", layouts), "utf8"));
+const main = JSON.parse(readFileSync(new URL("main.json", layouts), "utf8"));
 
 const find = (node, id) => {
   for (const child of node.children ?? []) {
@@ -59,4 +62,24 @@ test("the editor is reached through the one editor: no second file-editor in the
   const mods = JSON.stringify(layout).match(/"mod": "[^"]+"/g) ?? [];
   assert.equal(mods.filter(m => m.includes("file-editor")).length, 0);
   assert.deepEqual(layout.link_handlers, ["editor-links"]);
+});
+
+test("there is one Git panel in this tree, and it is the one the layout shows", () => {
+  // A copy of the app's own git-panel was here too; it was a second client to keep in step.
+  const mods = readdirSync(new URL("../../dot_config/herdr-app/mods/", import.meta.url));
+  assert.equal(mods.filter(m => m.startsWith("git-panel")).join(), "git-panel-gpt");
+  assert.equal(child("git").content.mod, "git-panel-gpt");
+});
+
+test("the edited main layout shows the same Git panel, and nothing else of it changed", () => {
+  assert.equal(find(edited, "changes").content.mod, "git-panel-gpt");
+  // The rest of that layout is the app's own main layout: only the panel in it is ours.
+  const copy = structuredClone(edited);
+  find(copy, "changes").content.mod = "changes";
+  assert.deepEqual(copy, main);
+  // The removed mod is in no layout of ours.
+  for (const name of ["my-layout.json", "main-edited.json"]) {
+    const text = readFileSync(new URL(name, layouts), "utf8");
+    assert.equal(/"mod": "git-panel"/.test(text), false, name + " names the removed mod");
+  }
 });
