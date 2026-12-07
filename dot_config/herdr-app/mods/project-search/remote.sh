@@ -31,7 +31,7 @@
 # there: a link in place of the lock is never opened, and never written through. There is no
 # save without the lock: if it cannot be taken, the save is not made. Where flock is there
 # (Linux), the lock is a file it holds, and the kernel lets it go when the save is cut off.
-# Where it is not (a Mac has none), the lock is a folder of our own: making a folder is
+# Where it is not (a slim install may have none), the lock is a folder of our own: making a folder is
 # atomic, so two saves cannot both take it. The number of the save that holds it is written
 # in the folder: a lock whose save is gone is taken again, and a lock whose save is still
 # running is never taken away from it, however long that save takes.
@@ -173,7 +173,7 @@ part|done)
     exec 9>"$lock" || exit 1
     flock -x 9 || exit 1
   else
-    # Where flock is not there (a Mac has none), the lock is a folder of our own: making a
+    # Where flock is not there (a slim install may have none), the lock is a folder of our own: making a
     # folder is atomic, so two saves cannot both take it. The number of the save that holds it
     # is written in it: a lock whose save is gone is taken again, and a lock whose save is
     # still running is never taken away from it, however long that save takes.

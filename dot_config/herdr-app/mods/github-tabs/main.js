@@ -112,7 +112,7 @@ export default class Tabs extends View {
       return;
     }
     const s = this.swipe, now = Date.now();
-    // Phases often arrive only as moves (a macOS touchpad included): a pause
+    // Phases often arrive only as moves (a touchpad included): a pause
     // or a turn starts a new gesture.
     if (e.touch_phase === "started" || now - s.at > 250 || e.delta.y * s.acc < 0) Object.assign(s, { acc: 0, steps: 0 });
     s.at = now;
@@ -163,19 +163,17 @@ export default class Tabs extends View {
     const leftMargin = findNode(root, "sheet-left-margin");
     if (leftMargin && Boolean(leftMargin.hidden) === Boolean(sidebar?.hidden))
       run(sidebar?.hidden ? "layout.show" : "layout.hide", { id: "sheet-left-margin" });
-    // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
-    const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
-      ? Math.max(0, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
-      : 0;
+    // Linux has no traffic lights of its own: Herdr draws the window buttons, and they are the
+    // only thing the tabs must keep room for.
+    const lightsPadding = 0;
     if (selected !== this.selected || active !== this.selectedIndex) {
       this.selected = selected;
       this.selectedIndex = active;
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
-    const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
-    const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
+    const captions = w?.buttons ? 3 * 22 + 2 * 8 + 16 : 0;
     const restore = sidebar?.hidden ? 28 : 0;
     const compact = rowWidth - Math.max(11, lightsPadding) - 12 - captions - restore - 28 < 90;
     const left = Math.max(compact ? 4 : 11, lightsPadding);
@@ -247,8 +245,8 @@ export default class Tabs extends View {
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx)).child(svg(icon).size(14)).when(panelLabels, el => el.child(label));
     };
-    const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
-    const captionSize = compact ? 20 : windows ? 28 : 22;
+    const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(14);
+    const captionSize = compact ? 20 : 22;
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
       .on_size_change(({ width }, cx) => {
         if (width === this.rowWidth) return;
@@ -275,8 +273,8 @@ export default class Tabs extends View {
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
-          .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
-          .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
-          .child(button("close-window", windowIcon("close"), "Close window", () => run("window.close"), !windows, captionSize)))));
+          .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), true, captionSize))
+          .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), true, captionSize))
+          .child(button("close-window", windowIcon("close"), "Close window", () => run("window.close"), true, captionSize)))));
   }
 }

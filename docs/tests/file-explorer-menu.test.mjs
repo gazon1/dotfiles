@@ -7,7 +7,7 @@ import { functionsFrom } from "./mod-view.mjs";
 const source = name => new URL(`../../dot_config/herdr-app/mods/file-explorer/${name}.js`, import.meta.url);
 
 const host = { focused: () => ({ pane: "terminal", tab: "tab" }), panes: () => [], setShared() {}, run() {} };
-const ops = { ...functionsFrom(source("ops"), host, ["openPane", "base", "parent", "within", "under"]), canShare: () => false, canTrash: () => false };
+const ops = { ...functionsFrom(source("ops"), host, ["openPane", "base", "parent", "within", "under"]) };
 const { rows } = functionsFrom(source("menu"), { ops, external: { choices: () => [], isReveal: () => false } }, ["rows"]);
 
 // The menu of a file git has: it changed, so there is a diff, and it is tracked, so it has a

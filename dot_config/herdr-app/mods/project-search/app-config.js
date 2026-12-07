@@ -1,16 +1,13 @@
 // External app presets and validation, shared by the settings dialog and the three menus.
 const DEFAULT = "default", REVEAL = "reveal";
-export const labels = { macos: "Reveal in Finder", windows: "Show in File Explorer", linux: "Show in File Manager" };
+export const labels = { linux: "Show in File Manager" };
 const code = { command: "code", args: ["{repo}", "{path}"], at: ["{repo}", "--goto", "{path}:{line}:{column}"] };
 export const presets = {
   vscode: { id: "vscode", label: "VS Code", targets: ["file", "folder"], launch: {
-    macos: [code, { bundle: "com.microsoft.VSCode", name: "Visual Studio Code", repo: true }], linux: [code], windows: [code],
+    linux: [code],
   } },
   obsidian: { id: "obsidian", label: "Obsidian", targets: ["file", "folder"], launch: {
-    macos: [{ bundle: "md.obsidian", name: "Obsidian" }], linux: [{ protocol: "obsidian" }], windows: [{ protocol: "obsidian" }],
-  } },
-  textedit: { id: "textedit", label: "TextEdit", targets: ["file"], launch: {
-    macos: [{ bundle: "com.apple.TextEdit", name: "TextEdit" }],
+    linux: [{ protocol: "obsidian" }],
   } },
 };
 export const defaults = Object.values(presets);
@@ -35,7 +32,6 @@ export function config(text) {
     if (!launch || typeof launch !== "object" || !Object.keys(launch).length) throw new Error(`${id} needs a launch entry for at least one OS`);
     const plans = Object.entries(launch).map(([os, spec]) => {
       if (!Object.hasOwn(labels, os) || !spec) throw new Error(`${id} has an invalid launch platform`);
-      if (os === "macos" && typeof spec.bundle === "string" && spec.bundle && !spec.command) return [os, [{ bundle: spec.bundle }]];
       if (typeof spec.command !== "string" || !spec.command.trim() || !words(spec.args) || (spec.at !== undefined && !words(spec.at))) throw new Error(`${id} needs a command and an arguments array for ${os}`);
       return [os, [{ command: spec.command, args: spec.args, at: spec.at }]];
     });

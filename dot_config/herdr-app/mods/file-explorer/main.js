@@ -3,21 +3,19 @@
 // highlighted, or the closed folder it is in.
 // Each entry has its file type's icon; what its repository ignores is faded, and a folder with
 // changes inside has a dot. Right-click an entry for its diff or external apps, to rename it,
-// duplicate it, move it to the Trash or make a new file or folder by it (menu.js). Right-click
+// duplicate it or make a new file or folder by it (menu.js). Right-click
 // the header or the room under the list for the project and the folder shown.
 // Drag an entry onto a folder, or under the list for the top folder, to move it, or onto a
 // terminal to paste its path there: its name follows the pointer (Herdr's own file drag).
-// Files dropped from Finder, pasted from the clipboard or picked (the menu's "Add Files…") are
-// copied in.
+// Files dropped from another pane, or picked (the menu's "Add Files…"), are copied in.
 // The header's lens, and a folder's "Find in Folder…", go to the Search panel (`project-search`).
-// The key command `file-explorer.undo` takes back the last move, rename or Trash.
+// The key command `file-explorer.undo` takes back the last move or rename.
 // Modified from Herdr's `files` mod (version 0.1.16, Apache-2.0): see NOTICE at the repository root.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, focused, exec, watchFolder, pickFiles, theme, settings, window, props, layout, openOverlay, notify, nextCommand, keys, checking, run, shared, setShared } from "herdr";
 import Menu, { any } from "./menu.js";
 import Naming from "./naming.js";
-import Confirm from "./confirm.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import * as ops from "./ops.js";
 import { formatShortcut } from "./shortcut.js";
@@ -62,11 +60,8 @@ const markColor = (t, mark) => (mark === "A" ? t.ansi2 : mark === "D" || mark ==
 
 // What went wrong, as a toast's title.
 function failed(r) {
-  if (r.op === "clip") return "Couldn't copy it to the clipboard";
-  if (r.op === "trash") return "Couldn't move it to the Trash";
   if (r.op === "copy") return "Couldn't duplicate it";
   if (r.op === "make") return `Couldn't create the ${r.dir ? "folder" : "file"}`;
-  if (r.op === "restore") return "Couldn't put it back";
   const what = ops.parent(r.from) === ops.parent(r.to) ? "rename" : "move";
   return r.undo ? `Couldn't undo the ${what}` : `Couldn't ${what} it`;
 }
@@ -75,15 +70,14 @@ function failed(r) {
 function reverse(r, done) {
   if (r.undo) return null;
   if (r.op === "move") return { op: "move", root: r.root, on: r.on, from: r.to, to: r.from, undo: true };
-  if (r.op === "trash" && done.trashed) return { op: "restore", root: r.root, on: r.on, trashed: done.trashed, to: r.from, undo: true };
   return null;
 }
 
 // The key bound to an action, when there is one, as Herdr's own labels write it
-// ("cmd-z": "⌘Z" on a Mac, "Super Z" elsewhere).
+// ("ctrl-z": "Ctrl Z").
 function keyOf(action) {
   const bound = keys().find(k => k.action === action && !k.keys.includes(" "));
-  return bound ? formatShortcut(bound.keys, window()?.platform === "macos") : null;
+  return bound ? formatShortcut(bound.keys) : null;
 }
 // The key bound to undo: said after a drop.
 const undoKey = () => keyOf(`${MOD}.undo`);
@@ -111,24 +105,6 @@ const key = () => JSON.stringify(location());
 const PER_FOLDER = 500, TOTAL = 5000;
 
 async function directory(path, on) {
-  const windowsDirectory = async () => {
-    // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
-    // Links keep directory attributes even when dangling; check their target.
-    // Other reparse points (OneDrive's folders) have no LinkType and are folders.
-    // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
-    const script = `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-      & { param($p)
-        @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First 501 | ForEach-Object {
-          $dir = $_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $_.LinkType -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))
-          @{ name=$_.Name; dir=$dir; gitMarker=($dir -and (Test-Path -LiteralPath (Join-Path $_.FullName '.git'))) }
-        }) | ConvertTo-Json -Compress
-      } '${path.replace(/['‘’‚‛]/g, "$&$&")}'`;
-    const r = await exec("powershell", ["-NoProfile", "-Command", script], { on });
-    if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
-    const result = JSON.parse(r.stdout || "[]");
-    return Array.isArray(result) ? result : [result];
-  };
-  if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
   const script = `n=0
     for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do
       [ -e "$p" ] || [ -L "$p" ] || continue
@@ -143,12 +119,7 @@ async function directory(path, on) {
       n=$((n+1)); [ "$n" -gt 500 ] && break
     done
     test -d "$1"`;
-  let r;
-  try { r = await exec("sh", ["-c", script, "files", path], { on }); }
-  catch (e) {
-    if (on && String(e).includes("cannot start sh: program not found")) return windowsDirectory();
-    throw e;
-  }
+  const r = await exec("sh", ["-c", script, "files", path], { on });
   if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
   const fields = r.stdout.split("\0"), out = [];
   for (let i = 0; i + 1 < fields.length; i += 2) out.push({ name: fields[i + 1], dir: fields[i] !== "f", gitMarker: fields[i] === "g" });
@@ -236,9 +207,9 @@ const EMPTY_GIT = gitMarks(null);
 
 export default class Files extends View {
   init(_props, cx) {
-    // Opened by itself as a popup or a dialog: the menu, the name prompt, the Trash question.
+    // Opened by itself as a popup or a dialog: the menu, the name prompt.
     const p = props();
-    const Other = p?.menu ? Menu : p?.naming ? Naming : p?.confirm ? Confirm : null;
+    const Other = p?.menu ? Menu : p?.naming ? Naming : null;
     if (Other) {
       this.other = new Other();
       this.other.init(cx);
@@ -258,7 +229,7 @@ export default class Files extends View {
     // left that spot it is `moving`; `out`: the pointer is outside the panel now (follow()).
     this.drag = null;
     this.over = null; // where it would land: { dir } (a folder's path, "" for the top), null: nowhere
-    this.last = null; // the request that takes back the last move, rename or Trash, or null
+    this.last = null; // the request that takes back the last move or rename, or null
     this.lastAt = 0; // when it was done
     this.turn = 0; // counts the changes begun, so that one ending late doesn't speak for the last
     this.refresh(cx);
@@ -387,7 +358,7 @@ export default class Files extends View {
         const dirtyAtListing = context.dirtyAt;
         for (const path of ["", ...this.folders]) {
           if (!this.current(context)) return;
-          // Moved or put in the Trash since the load began: there is nothing to list.
+          // Moved since the load began: there is nothing to list.
           if (path && !this.folders.has(path)) continue;
           await this.loadFolder(path, context);
         }
@@ -446,9 +417,9 @@ export default class Files extends View {
 
   // Runs what the menu, a dialog or a drop asked for (ops.js), then shows what became of it.
   act(r, cx) {
-    if (r.op === "add" || r.op === "paste" || r.op === "pick") return this.bring(r, cx);
+    if (r.op === "add" || r.op === "pick") return this.bring(r, cx);
     // These change no file: the tree, and what undo takes back, stay as they are.
-    const quiet = r.op === "open" || r.op === "clip";
+    const quiet = r.op === "open";
     // While a change runs there is nothing to take back: not the one before it either, which
     // is no longer the last. If it fails, and nothing else began meanwhile, that one is again.
     const before = this.last, turn = quiet ? this.turn : ++this.turn;
@@ -459,10 +430,9 @@ export default class Files extends View {
         notify({ title: done.title ?? failed(r), body: done.error, level: "error" });
         if (!quiet && !r.undo && turn === this.turn) this.last = before;
       }
-      else if (r.op === "clip") notify({ title: `Copied “${ops.base(r.from)}”`, body: "Paste it in Finder, or in a folder here" });
       else if (!quiet) {
         if (r.root === this.root && (r.on ?? null) === (this.on ?? null)) {
-          if (r.op === "move") this.moved(r.from, r.to); else if (r.op === "trash") this.gone(r.from);
+          if (r.op === "move") this.moved(r.from, r.to);
           else if (r.op === "make") this.made(r.to, Boolean(r.dir));
         }
         // The editor goes on with a file it has open under its new name.
@@ -474,7 +444,6 @@ export default class Files extends View {
         const where = ops.parent(r.to ?? "") || ops.base(r.root), name = ops.base(r.to ?? "");
         // A drop is easy to make by accident: say where the entry went. An undo says what it did.
         if (r.dropped) notify({ title: `Moved “${name}”`, body: [`to ${where}`, undoKey() && `${undoKey()} to undo`].filter(Boolean).join(" · ") });
-        else if (r.op === "restore") notify({ title: `Put “${name}” back`, body: `in ${where}` });
         else if (r.undo && ops.parent(r.from) === ops.parent(r.to)) notify({ title: `Renamed “${ops.base(r.from)}” back`, body: `to “${name}”` });
         else if (r.undo) notify({ title: `Moved “${name}” back`, body: `to ${where}` });
       }
@@ -483,18 +452,12 @@ export default class Files extends View {
     });
   }
 
-  // Copies files from elsewhere on this Mac into the folder `r.to`: the ones dropped from Finder
-  // (`r.sources`), the ones on the clipboard ("paste"), or the ones picked in the system's file
-  // picker ("pick"). Each keeps its name, and is refused if taken.
+  // Copies files from elsewhere into the folder `r.to`: the ones dropped from another pane
+  // (`r.sources`), or the ones picked in the system's file picker ("pick"). Each keeps its
+  // name, and is refused if taken.
   bring(r, cx) {
     cx.spawn(async cx => {
       let sources = r.sources ?? [];
-      if (r.op === "paste") {
-        const got = await ops.clipboardFiles();
-        if (got.error) return notify({ title: "Couldn't paste", body: got.error, level: "error" });
-        if (!got.paths.length) return notify({ title: "Nothing to paste", body: "The clipboard holds no files: copy some in Finder first" });
-        sources = got.paths;
-      }
       if (r.op === "pick") {
         // A request is taken while the panel draws: the picker opens once that is over.
         await cx.sleep(0);
@@ -532,7 +495,7 @@ export default class Files extends View {
     this.act({ op: "add", root: this.root, on: this.on, to, sources: paths }, cx);
   }
 
-  // Takes back the last move, rename or Trash, once.
+  // Takes back the last move or rename, once.
   undo(cx) {
     const r = this.last;
     this.last = null;
@@ -570,12 +533,6 @@ export default class Files extends View {
       list.push({ name: ops.base(path), dir });
       list.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
     }
-  }
-
-  gone(path) {
-    if (this.cursor && ops.within(this.cursor, path)) this.cursor = ops.parent(path);
-    this.take(path);
-    for (const folder of [...this.folders]) if (ops.within(folder, path)) { this.folders.delete(folder); this.entries.delete(folder); }
   }
 
   // Takes an entry out of its folder's list, and returns it.
@@ -727,7 +684,7 @@ export default class Files extends View {
         // Drawn again at once: from that draw on, the panel watches the window (follow(), ended()).
         .on_mouse_down("left", (e, cx) => { this.cursor = path; this.scrollTo = null; this.handle.focus(); this.drag = { path, name: entry.name, dir: entry.dir, x: e.position.x, y: e.position.y }; this.over = null; cx.notify(); })
         .on_mouse_move((e, cx) => { if (this.drag) { this.stir(e, cx); this.aim(into, cx); } })
-        // The drop is on this row, wherever the last move was seen. A drop from Finder never
+        // The drop is on this row, wherever the last move was seen. A drop from elsewhere never
         // gets here: on_drop runs first, and stops the release.
         .on_mouse_up("left", (e, cx) => { this.aim(into, cx); this.release(cx, path, e.click_count, Boolean(e.modifiers?.alt)); })
         .on_mouse_down("right", () => {
@@ -758,7 +715,7 @@ export default class Files extends View {
       .on_mouse_down("left", () => { this.drag = null; this.over = null; })
       .on_mouse_move((e, cx) => { if (this.drag) { this.stir(e, cx); this.aim("", cx); } })
       .on_mouse_up("left", (_e, cx) => { this.aim("", cx); this.release(cx); })
-      // Taken here, not left to the list around it: a drop from Finder is a release too, and this
+      // Taken here, not left to the list around it: a drop from elsewhere is a release too, and this
       // element's own on_drop runs before its on_mouse_up, and stops it.
       .on_drop((e, cx) => this.dropped(e.paths, "", cx))
       .on_mouse_down("right", () => this.menu());
@@ -785,7 +742,7 @@ export default class Files extends View {
   // The left button went up, anywhere in the window: every drag of this panel ends with it.
   // Herdr's window observers run between GPUI's capture and bubble phases, so this comes before
   // the handlers of the same release in the panel: a row's or the tail's on_mouse_up, which drop
-  // or click (release()), and an on_drop, which takes a drop from Finder (dropped()) and stops
+  // or click (release()), and an on_drop, which takes a drop from elsewhere (dropped()) and stops
   // the release there. Ending the drag here would take it from them. So it ends once the release
   // has been through them, a step later, unless one of them ended it, or a new press began
   // another.
@@ -869,7 +826,7 @@ export default class Files extends View {
         // A release here that no row took (the padding) ends the drag at once; ended() would a
         // step later, once it watches the window (the draw after the press).
         .on_mouse_up("left", (_e, cx) => this.still(cx))
-        // From Finder, anywhere a row didn't take it: the top folder.
+        // From elsewhere, anywhere a row didn't take it: the top folder.
         .on_drop((e, cx) => this.dropped(e.paths, "", cx))
         .children(list)
         .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))

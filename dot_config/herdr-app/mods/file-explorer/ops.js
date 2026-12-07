@@ -4,20 +4,16 @@
 // could answer. So it leaves a request in shared state, and the panel, which stays, takes it,
 // runs it and reports what went wrong. A request is one of:
 //   { op: "move",    root, on, from, to }   paths under root; a rename is a move in place
-//   { op: "copy",    root, on, from, dir }  a duplicate next to the original, named as Finder names it
+//   { op: "copy",    root, on, from, dir }  a duplicate next to the original, named "a copy.txt"
 //   { op: "make",    root, on, to, dir }    a new, empty file at `to`, or (dir) a new folder
-//   { op: "trash",   root, on, from }
-//   { op: "restore", root, on, trashed, to }   out of the Trash again; trashed is absolute
-//   { op: "add",     root, on, to, sources }   copies of files from elsewhere on this Mac (absolute
-//                                              paths) into the folder `to`: a drop from Finder
-//   { op: "paste",   root, on, to }         the same, for the files on the clipboard
+//   { op: "add",     root, on, to, sources }   copies of files from elsewhere (absolute paths)
+//                                              into the folder `to`: a drop from another pane
 //   { op: "pick",    root, on, to }         the same, for files the person picks: the panel opens
 //                                           the system's file picker when it takes this
-//   { op: "clip",    root, on, from }       onto the clipboard, as a file Finder can paste
 //   { op: "open",    app, path, on, dir, repo? }  an external-apps.js choice for an absolute path
 // `undo: true` on a request marks the reverse of an earlier one (main.js): it only changes the toast.
 
-import { appHome, exec, focused, panes, readTextFile, run, shared, setShared, window } from "herdr";
+import { appHome, exec, focused, panes, readTextFile, run, shared, setShared } from "herdr";
 import * as external from "./external-apps.js";
 
 const KEY = "file-explorer.request";
@@ -90,45 +86,9 @@ export function copyName(name, dir) {
   return again ? { stem: again[1], ext, n: Number(again[2] ?? 1) + 1 } : { stem, ext, n: 1 };
 }
 
-// Where `trash -v` says it put the file: the line is `# Moved "<from>" to "<where>"`.
-function trashedPath(out) {
-  const line = out.split("\n").find((l) => l.startsWith('# Moved "') && l.endsWith('"')) ?? "";
-  const at = line.lastIndexOf('" to "');
-  const path = at < 0 ? "" : line.slice(at + 6, -1);
-  return path.startsWith("/") ? path : null;
-}
-
-// The Trash and Finder clipboard use macOS APIs.
-export const canTrash = (on) => !on && window()?.platform === "macos";
-export const canShare = canTrash;
-
-// Files on the clipboard, as Finder puts them there and takes them: `write <path>…` replaces
-// what it holds, anything else prints the paths it holds as JSON. Text is not enough for this,
-// and AppKit is reached through `osascript`, which asks no other app for anything.
-const CLIP = 'ObjC.import("AppKit"); function run(argv) { const pb = $.NSPasteboard.generalPasteboard; '
-  + 'if (argv[0] === "write") { pb.clearContents; const urls = $.NSMutableArray.alloc.init; '
-  + 'for (const p of argv.slice(1)) urls.addObject($.NSURL.fileURLWithPath(p)); return String(pb.writeObjects(urls)); } '
-  + 'const urls = pb.readObjectsForClassesOptions($.NSArray.arrayWithObject($.NSURL), $()), out = []; '
-  + 'for (let i = 0; i < (urls.isNil() ? 0 : urls.count); i++) { const u = urls.objectAtIndex(i); if (u.isFileURL) out.push(ObjC.unwrap(u.path)); } '
-  + 'return JSON.stringify(out); }';
-const clip = (...args) => exec("osascript", ["-l", "JavaScript", "-e", CLIP, ...args]);
-
-// The files on the clipboard: { paths } (absolute), or { error }.
-export async function clipboardFiles() {
-  try {
-    const done = await clip("read");
-    if (done.code !== 0) return { error: done.stderr.trim() || "The clipboard could not be read" };
-    const paths = JSON.parse(done.stdout);
-    return { paths: Array.isArray(paths) ? paths.filter((p) => typeof p === "string" && p.startsWith("/")) : [] };
-  } catch (e) {
-    return { error: String(e?.message ?? e) };
-  }
-}
-
-// Runs a request. Resolves with { error }, or with what it made: { name } for a copy,
-// { trashed } (where it is in the Trash, when `trash` said) for a trash, else {}.
-// "add" is run one source at a time, as { op: "add", root, on, to, source }; "paste" and "pick"
-// are the panel's to turn into that (main.js).
+// Runs a request. Resolves with { error }, or with what it made: { name } for a copy, else {}.
+// "add" is run one source at a time, as { op: "add", root, on, to, source }; "pick" is the
+// panel's to turn into that (main.js).
 export async function perform(r) {
   try {
     if (r.op === "open") return await external.open(r.app, r);
@@ -144,7 +104,6 @@ export async function perform(r) {
     if (r.op === "copy" || r.op === "add") {
       // A duplicate goes next to the original under a new name; an added file keeps its name.
       const add = r.op === "add", from = add ? r.source : abs(r.from), name = base(from);
-      if (add && !canShare(r.on)) return { error: "Only folders on this Mac can take files from it" };
       const { stem, ext, n } = add ? { stem: name, ext: "", n: 0 } : copyName(name, r.dir);
       const into = add ? (r.to ? abs(r.to) : r.root) : parent(from);
       const done = await exec("sh", ["-c", await script("copy"), "file-explorer", from, into, stem, ext, String(n)], { on: r.on, timeout: COPY_TIMEOUT });
@@ -160,23 +119,6 @@ export async function perform(r) {
       if (done.code === 17) return taken(r.to);
       if (done.code === 20) return { error: "The folder it was going to is no longer there" };
       return done.code === 0 ? {} : { error: done.stderr.trim() || "It could not be created" };
-    }
-    if (r.op === "clip") {
-      if (!canShare(r.on)) return { error: "Only files on this Mac can go on its clipboard" };
-      const done = await clip("write", abs(r.from));
-      return done.code === 0 && done.stdout.trim() === "true" ? {} : { error: done.stderr.trim() || "The clipboard didn't take it" };
-    }
-    if (r.op === "trash") {
-      if (!canTrash(r.on)) return { error: "Only files on this Mac can go to the Trash" };
-      // The system's own, by its path: another `trash` on the PATH may not take `-v`, or not as this.
-      const done = await exec("/usr/bin/trash", ["-v", abs(r.from)]);
-      return done.code === 0 ? { trashed: trashedPath(`${done.stdout}\n${done.stderr}`) } : { error: done.stderr.trim() || "It could not be moved to the Trash" };
-    }
-    if (r.op === "restore") {
-      const done = await exec("sh", ["-c", await script("move"), "file-explorer", r.trashed, abs(r.to), "move"], { on: r.on });
-      if (done.code === 17) return taken(r.to);
-      if (done.code === 18) return { error: `“${base(r.to)}” is no longer in the Trash` };
-      return done.code === 0 ? {} : { error: done.stderr.trim() || "It could not be put back" };
     }
     return { error: `Unknown request “${r.op}”` };
   } catch (e) {

@@ -264,26 +264,6 @@ test("an undo does not overwrite a file that was made after the move", async () 
   assert.equal(read(join(dir, "b.txt")), "SOURCE");
 });
 
-test("a file put back from the Trash does not overwrite a file that is there", async () => {
-  const dir = scratch("explorer");
-  write(join(dir, "trashed.txt"), "SOURCE");
-  write(join(dir, "b.txt"), "OTHER");
-  const done = await perform({ op: "restore", root: dir, on: null, trashed: join(dir, "trashed.txt"), to: "b.txt" });
-  assert.match(done.error ?? "", /already exists/);
-  assert.equal(read(join(dir, "b.txt")), "OTHER");
-  assert.equal(read(join(dir, "trashed.txt")), "SOURCE");
-});
-
-test("a file put back from the Trash is put back", async () => {
-  const dir = scratch("explorer");
-  write(join(dir, "trashed.txt"), "SOURCE");
-  const done = await perform({ op: "restore", root: dir, on: null, trashed: join(dir, "trashed.txt"), to: "b.txt" });
-  assert.deepEqual({ ...done }, {});
-  assert.equal(read(join(dir, "b.txt")), "SOURCE");
-  assert.equal(existsSync(join(dir, "trashed.txt")), false);
-});
-
-
 // A fake program: a shell script that is put in the PATH of the scripts.
 const fake = (dir, name, lines) => {
   write(join(dir, name), lines.join("\n") + "\n");

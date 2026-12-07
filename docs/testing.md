@@ -57,10 +57,9 @@ hand, in the contexts the shortcut tests name.
 ## CI
 
 `.github/workflows/checks.yml` runs `npm test` on every pull request and on every push to
-`main`: the same command, the same suite. It runs on macOS as well as on Linux, and there it
-also checks that the shell of the mods parses (`sh -n`): the shell of macOS is not the shell of
-Linux, and a test that pretends a program is missing says nothing about the program on the
-machine that has it.
+`main`: the same command, the same suite, on Linux. It also checks that the shell of the mods
+parses (`sh -n`). These dotfiles are for Linux: there is no other system to run them on, and
+the mods keep no code for one.
 
 ## The shell of the mods
 

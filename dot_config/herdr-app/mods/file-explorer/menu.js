@@ -18,7 +18,7 @@ const SEARCH = "project-search";
 const ROW = 31;
 const ICON = {
   settings: "mods/workspace-chrome/settings.svg",
-  open: `mods/${MOD}/open.svg`, trash: `mods/${MOD}/trash.svg`, copy: `mods/${MOD}/copy.svg`, paste: `mods/${MOD}/clipboard.svg`,
+  open: `mods/${MOD}/open.svg`,
   file: `mods/${MOD}/file-plus.svg`, folder: "mods/workspace-chrome/folder-plus.svg",
   rename: "mods/workspace-chrome/square-pen.svg", duplicate: "mods/workspace-chrome/layers.svg", reveal: "mods/workspace-chrome/folder.svg",
   find: "mods/workspace-chrome/search.svg", history: "mods/workspace-chrome/clock.svg", add: "mods/workspace-chrome/files.svg", diff: "mods/workspace-chrome/git-compare.svg",
@@ -33,9 +33,7 @@ function rows(m, apps, diffInstalled, historyInstalled = diffInstalled) {
     label, icon: external.isReveal(id) ? "reveal" : "open",
     act: () => ops.request({ op: "open", app: id, repo: m.repo, on: m.on, ...target }),
   }));
-  // `to`: the folder, under root, that takes what is on the clipboard ("": root itself).
-  const paste = (to, rule) => ({ label: `Paste in “${ops.base(to || m.root)}”`, icon: "paste", rule, act: () => ops.request({ op: "paste", root: m.root, on: m.on, to }) });
-  // The same, for files picked in the system's file picker, which the panel opens: this copy is
+  // Files picked in the system's file picker, which the panel opens: this copy is
   // gone before the person has picked anything.
   const add = (to) => ({ label: "Add Files…", icon: "add", act: () => ops.request({ op: "pick", root: m.root, on: m.on, to }) });
   const naming = (n) => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 214, props: { naming: { root: m.root, on: m.on, ...n } } });
@@ -49,7 +47,6 @@ function rows(m, apps, diffInstalled, historyInstalled = diffInstalled) {
     setShared(`${SEARCH}.ask`, { folder: folder ? ops.under(m.root, folder) : m.root, on: m.on ?? null, at: Date.now() });
     run(`${SEARCH}.open`);
   } });
-  const share = ops.canShare(m.on);
   if (m.path) {
     const name = ops.base(m.path), abs = ops.under(m.root, m.path);
     const actions = opening({ path: abs, dir: m.dir });
@@ -68,28 +65,16 @@ function rows(m, apps, diffInstalled, historyInstalled = diffInstalled) {
     if (m.dir) out.push(find(m.path));
     out.push({ label: "Rename…", icon: "rename", rule: true, act: () => naming({ path: m.path }) });
     out.push({ label: "Duplicate", icon: "duplicate", act: () => ops.request({ op: "copy", root: m.root, on: m.on, from: m.path, dir: m.dir }) });
-    if (share) {
-      out.push({ label: "Copy", icon: "copy", rule: true, act: () => ops.request({ op: "clip", root: m.root, on: m.on, from: m.path }) });
-      // Into the folder clicked, or next to the file clicked.
-      out.push(paste(m.dir ? m.path : ops.parent(m.path)), add(m.dir ? m.path : ops.parent(m.path)));
-    }
-    if (ops.canTrash(m.on)) out.push({
-      label: "Move to Trash…", icon: "trash", rule: true,
-      act: () => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 176, props: { confirm: {
-        title: `Move “${name}” to the Trash?`,
-        detail: m.dir ? "The folder and everything in it go to the Trash. You can put them back from there." : "You can put it back from the Trash.",
-        button: "Move to Trash",
-        request: { op: "trash", root: m.root, on: m.on, from: m.path },
-      } } }),
-    });
+    // Into the folder clicked, or next to the file clicked.
+    out.push(add(m.dir ? m.path : ops.parent(m.path)));
   }
   const project = m.project ? opening({ path: m.project, dir: true }) : [];
   if (project.length) out.push({ section: `Project · ${ops.base(m.project)}`, rule: Boolean(m.path) }, ...project);
   // Nothing clicked (the header, the room under the list): the folder shown takes what is new,
-  // and the paste.
+  // and the files that are added.
   if (!m.path && m.root) {
     out.push({ section: ops.base(m.root), rule: out.length > 0 }, ...create(""), find(""));
-    if (share) out.push(paste(""), add(""));
+    out.push(add(""));
   }
   if (apps?.settingsInstalled) out.push({ label: "Configure external apps…", icon: "settings", rule: true,
     act: () => run("mod.open", { name: "powertools-settings" }) });

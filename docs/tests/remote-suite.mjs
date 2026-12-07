@@ -297,8 +297,8 @@ describe(title, () => {
     const dir = scratch("remote");
     const file = join(dir, "a.txt");
     write_(file, "old");
-    // A Mac has no flock: the lock is then a folder of our own, and the save is made all the
-    // same -- there is no save without the lock.
+    // A machine may have no flock: the lock is then a folder of our own, and the save is made
+    // all the same -- there is no save without the lock.
     const fake = scratch("noflock");
     for (const tool of ["rm", "cat", "cp", "cmp", "mv", "ln", "mkdir", "chmod", "ls", "cut", "id", "cksum", "find", "sleep", "readlink", "sh", "rmdir", "mktemp", "dirname", "basename"]) {
       const where = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();

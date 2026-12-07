@@ -1,16 +1,14 @@
-// A key binding as Herdr's menus show it ("cmd-shift-n" -> "⇧⌘N" on macOS, "Ctrl ⇧ N" elsewhere).
+// A key binding as Herdr's menus show it ("ctrl-shift-n" -> "Ctrl ⇧ N").
 // Copied from Herdr's sheet-side menus.js (version 0.1.19, Apache-2.0). The same file is in
 // spaces-sidebar, mark-agents-unread, file-editor, file-explorer and spotify-mini: keep the copies the
 // same (docs/check-shared.py).
 
-export function formatShortcut(keys, mac) {
-  const labels = mac
-    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
-    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
+export function formatShortcut(keys) {
+  const labels = { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
   const modifier = new Map([
     ["ctrl", "control"], ["alt", "alt"], ["shift", "shift"], ["fn", "function"],
     ["cmd", "platform"], ["super", "platform"], ["win", "platform"],
-    ["secondary", mac ? "platform" : "control"],
+    ["secondary", "control"],
   ]);
   const keyLabels = new Map([...Object.entries(labels), ["escape", "Esc"], ["pageup", "Page Up"], ["pagedown", "Page Down"]]);
   const lowerAscii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
@@ -46,6 +44,6 @@ export function formatShortcut(keys, mac) {
     }
     const first = [...key][0] ?? "";
     const label = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
-    return [...Object.keys(labels).filter(mod => held.has(mod)).map(mod => labels[mod]), label].join(mac ? "" : " ");
+    return [...Object.keys(labels).filter(mod => held.has(mod)).map(mod => labels[mod]), label].join(" ");
   }).join(", ");
 }
