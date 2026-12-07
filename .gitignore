@@ -34,3 +34,10 @@ dot_config/herdr-app/data/pkg/outdated.json
 # The app writes one copy of the type stubs per mod.
 dot_config/herdr-app/mods/*/gpui-kit.d.ts
 
+# Сгенерировано herdr-app check
+gpui-kit.d.ts
+
+# Байт-код Python: это артефакт запуска, а не исходник
+__pycache__/
+*.py[cod]
+

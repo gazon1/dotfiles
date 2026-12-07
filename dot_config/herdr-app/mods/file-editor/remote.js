@@ -1,47 +1,74 @@
 // Saving a file on another machine. Herdr's writeTextFile writes on this computer only, so the
-// text goes there as arguments of a shell script, run with `sh` through `exec(..., { on })`.
+// text goes there as arguments of a shell script, run with sh through exec(..., { on }).
 // Nothing is installed there: the script travels with every call.
 //
-// As with writeTextFile, a save is refused when the file is no longer what was read:
-//   1. `look`: the file's checksum (`cksum`: POSIX, so everywhere) and its text, in one call.
-//      The text must be the text the editor began from, or the save is stale.
-//   2. The new text goes into a file next to it, in pieces: one argument can't hold more than
-//      about 128 KB on Linux.
-//   3. With the last piece, the file must still have that checksum. Then its content is
-//      replaced by the new text and the file next to it is removed.
-// The content is written into the file, not moved over it: the file keeps its mode, its owner
-// and what links to it (a script stays executable, a symlink stays a link). Between the check
-// and the write nothing holds the file, so a change landing in that instant is lost: an instant,
-// where writeTextFile has none.
-import { exec } from "herdr";
+// The file is written as a whole or not at all. The new text is put in a folder next to the
+// file, and only when it is complete does it take the place of the old one, in one step (a
+// rename). The file that was read is kept as a copy, byte for byte, and the file is compared
+// with that copy before the rename: if it is no longer what was read, the save is stale and
+// nothing is written. That comparison is the whole check -- a checksum is 32 bits and says
+// nothing about the bytes.
+//
+//   1. look: the file is copied into a folder of our own, next to it, and the copy is sent
+//      back. The copy is what the new text is compared with, and later with the file as it is.
+//   2. The new text goes into another file of that folder, in pieces: one argument can't hold
+//      more than about 128 KB on Linux.
+//   3. done: the file is copied again and compared with the copy of step 1. If it is the
+//      same, the new text is written into that copy and the copy takes the name of the file,
+//      in one step, so the file is never half written. If it is not the same, the save is
+//      stale (17) and nothing is written.
+//   4. drop: everything this save made is removed. It is called when a save fails.
+//
+// The folder of a save is ours alone (mode 700, a name nobody else can guess), so that a copy
+// of a private file is not readable by another account, even for the time the save takes.
+//
+// A file that is a link to another file is written through the link: the link stays a link and
+// the file it points at is the one that is written. The mode and the owner of that file are
+// kept; what pointed at it (a hard link) does not follow it to the new file.
+//
+// Two saves of the same file at the same time: the one that comes second finds the file
+// changed and is stale. That holds for saves that follow this protocol, which take a lock on
+// the file while they write. Another program writing the file in the very instant of the
+// rename is held by nothing, as it is not held by writeTextFile either: the file is compared
+// with what was read again, right before the rename, so that only that one instant is open.
+//
+// The lock is in a folder of our own (mode 700, ours), so that nobody else can put a file
+// there: a link in place of the lock is never opened, and never written through. There is no
+// save without the lock: if it cannot be taken, the save is not made. Where flock is there
+// (Linux), the lock is a file it holds, and the kernel lets it go when the save is cut off.
+// Where it is not (a Mac has none), the lock is a folder of our own: making a folder is
+// atomic, so two saves cannot both take it. The number of the save that holds it is written
+// in the folder: a lock whose save is gone is taken again, and a lock whose save is still
+// running is never taken away from it, however long that save takes.
+//
+// The copy that takes the place of the file keeps its mode and its owner. When they cannot be
+// kept -- a file of another account, for instance -- the save is not made: a file whose
+// permissions changed under the one who saved it is worse than a file that was not saved.
 
-// $1: look | part | done   $2: the file   $3: the file next to it   $4: a piece of text
-// $5: the checksum the file must still have, or "absent"   $6: 1 for the first piece
+import { appHome, exec, readTextFile } from "herdr";
+
+// $1: look | part | done | drop   $2: the file   $3: the id of this save
+// $4 (part|done|drop): the folder of this save   $5 (part|done): a piece of text
+// $6 (part|done): 1 for the first piece
 // 17: the file is not what was expected.
-const SCRIPT = `
-case "$1" in
-look)
-  if [ -e "$2" ] || [ -L "$2" ]; then cksum < "$2" && cat "$2"; else echo absent; fi ;;
-part|done)
-  if [ "$6" = 1 ]; then : > "$3" || exit 1; fi
-  printf %s "$4" >> "$3" || { rm -f "$3"; exit 1; }
-  [ "$1" = part ] && exit 0
-  if [ "$5" = absent ]; then
-    if [ -e "$2" ] || [ -L "$2" ]; then rm -f "$3"; exit 17; fi
-  elif [ ! -f "$2" ] || [ "$(cksum < "$2")" != "$5" ]; then rm -f "$3"; exit 17
-  fi
-  cat "$3" > "$2"; code=$?
-  rm -f "$3"
-  exit $code ;;
-drop)
-  rm -f "$3" ;;
-esac`;
+
+// The shell of the save is a file of its own, remote.sh, next to this file: it is read when
+// it is first needed and kept, so that it can be read, checked and changed as shell, and not
+// as a string in this file.
+let saved = null;
+export async function script() {
+  if (!saved) {
+    saved = await readTextFile(appHome() + "/mods/file-editor/remote.sh");
+    if (!saved) throw new Error("The script remote.sh is not there");
+  }
+  return saved;
+}
 
 // UTF-16 units a piece: at most three bytes each, so under the limit of one argument.
 const PIECE = 30000;
 const TIMEOUT = 60000;
 
-const run = (on, ...args) => exec("sh", ["-c", SCRIPT, "sh", ...args], { on, timeout: TIMEOUT });
+const run = async (on, ...args) => exec("sh", ["-c", await script(), "sh", ...args], { on, timeout: TIMEOUT });
 
 // The text in pieces, none ending between the two halves of one character.
 export function pieces(text) {
@@ -61,26 +88,40 @@ export class Stale extends Error {
   constructor() { super("The file changed on the other machine while it was being saved"); }
 }
 
-// Writes `text` to `path` on the machine `on`, if the file there is still `expected` (its
+// The folder of a save is removed, whatever went wrong: it is a folder of our own, beside the
+// file, and it holds everything this save made.
+const drop = async (on, path, id, side) => { try { await run(on, "drop", path, id, side); } catch { } };
+
+// Writes the text to the path on the machine, if the file there is still the expected one (its
 // text; null: there must be no file). Throws Stale when it is not, an Error when it can't.
 export async function write(path, on, text, expected) {
-  const seen = await run(on, "look", path);
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const seen = await run(on, "look", path, id);
   if (seen.code !== 0) throw new Error(seen.stderr.trim() || "The file can't be read");
-  const br = seen.stdout.indexOf("\n");
-  const sum = (br < 0 ? seen.stdout : seen.stdout.slice(0, br)).trim();
-  if (sum === "absent" ? expected !== null : expected === null || seen.stdout.slice(br + 1) !== expected) throw new Stale();
-  const slash = path.lastIndexOf("/");
-  const beside = `${path.slice(0, slash + 1)}.${path.slice(slash + 1)}.herdr-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  // The first line is the folder the save works in; it is made for this save alone, and its
+  // name is one nobody else can guess.
+  const first = seen.stdout.indexOf("\n");
+  const side = first < 0 ? "" : seen.stdout.slice(0, first);
+  const rest = first < 0 ? "" : seen.stdout.slice(first + 1);
+  const br = rest.indexOf("\n");
+  const head = (br < 0 ? rest : rest.slice(0, br)).trim();
+  const body = br < 0 ? "" : rest.slice(br + 1);
+  const at = head.indexOf(" ");
+  const kind = at < 0 ? head : head.slice(0, at);
+  // Where the text goes: the file, or the file it is a link to.
+  const target = at < 0 ? path : head.slice(at + 1);
+  // The file is not what was expected: it is stale, and nothing of this save is left behind.
+  if (kind === "absent" ? expected !== null : expected === null || body !== expected) {
+    await drop(on, target, id, side);
+    throw new Stale();
+  }
   const parts = pieces(text);
   for (let i = 0; i < parts.length; i++) {
     const last = i === parts.length - 1;
     let r;
-    try { r = await run(on, last ? "done" : "part", path, beside, parts[i], sum, i === 0 ? "1" : "0"); }
-    catch (e) { run(on, "drop", path, beside).catch(() => {}); throw e; }
-    if (r.code === 17) throw new Stale();
-    if (r.code !== 0) {
-      if (!last) run(on, "drop", path, beside).catch(() => {});
-      throw new Error(r.stderr.trim() || "The file can't be written");
-    }
+    try { r = await run(on, last ? "done" : "part", target, id, side, parts[i], i === 0 ? "1" : "0"); }
+    catch (e) { await drop(on, target, id, side); throw e; }
+    if (r.code === 17) { await drop(on, target, id, side); throw new Stale(); }
+    if (r.code !== 0) { await drop(on, target, id, side); throw new Error(r.stderr.trim() || "The file can't be written"); }
   }
 }

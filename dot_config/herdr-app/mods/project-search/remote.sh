@@ -1,0 +1,218 @@
+#!/bin/sh
+# Saving a file on another machine. The file is written as a whole or not at all, and a file
+# that is no longer what was read is not written over.
+#
+#   $1: look | part | done | drop   $2: the file   $3: the id of this save
+#   $4 (part|done|drop): the folder of this save   $5 (part|done): a piece of text
+#   $6 (part|done): 1 for the first piece
+#
+# 17: the file is not what was expected.  19: a folder took the name of the file.
+#
+# The new text is put in a folder of our own, next to the file, and only when it is complete
+# does it take the place of the old one, in one step (a rename). The file that was read is
+# kept as a copy, byte for byte, and the file is compared with that copy before the rename:
+# if it is no longer what was read, the save is stale and nothing is written. That comparison
+# is the whole check -- a checksum is 32 bits and says nothing about the bytes.
+#
+# The folder of a save is ours alone (mode 700, a name nobody else can guess), so that a copy
+# of a private file is not readable by another account, even for the time the save takes.
+#
+# A file that is a link to another file is written through the link: the link stays a link and
+# the file it points at is the one that is written. The mode and the owner of that file are
+# kept; what pointed at it (a hard link) does not follow it to the new file.
+#
+# Two saves of the same file at the same time: the one that comes second finds the file
+# changed and is stale. That holds for saves that follow this protocol, which take a lock on
+# the file while they write. Another program writing the file in the very instant of the
+# rename is held by nothing, as it is not held by writeTextFile either: the file is compared
+# with what was read again, right before the rename, so that only that one instant is open.
+#
+# The lock is in a folder of our own (mode 700, ours), so that nobody else can put a file
+# there: a link in place of the lock is never opened, and never written through. There is no
+# save without the lock: if it cannot be taken, the save is not made. Where flock is there
+# (Linux), the lock is a file it holds, and the kernel lets it go when the save is cut off.
+# Where it is not (a Mac has none), the lock is a folder of our own: making a folder is
+# atomic, so two saves cannot both take it. The number of the save that holds it is written
+# in the folder: a lock whose save is gone is taken again, and a lock whose save is still
+# running is never taken away from it, however long that save takes.
+# Nothing this script makes is for another account to read.
+umask 077
+
+# The file a link points at: a link is never written over, the file it points at is.
+resolve() {
+  p=$1
+  n=0
+  while [ -L "$p" ] && [ "$n" -lt 40 ]; do
+    t=$(readlink "$p") || return 1
+    case $t in
+      /*) p=$t ;;
+      *) p=$(dirname "$p")/$t ;;
+    esac
+    n=$((n + 1))
+  done
+  printf %s "$p"
+}
+
+# The folder of a save: ours, in the folder of the file, made for this save alone. The name of
+# it is one nobody else can guess, and it is not a link and not another account's, so that what
+# is in it is only ever read by us.
+side_ok() {
+  case $side in
+    "$d"/.herdr-save-*) ;;
+    *) return 1 ;;
+  esac
+  [ -d "$side" ] && [ ! -L "$side" ] || return 1
+  [ "$(ls -dn "$side" | cut -d " " -f 3)" = "$(id -u)" ] || return 1
+}
+
+# Everything this save made is in its folder: it goes when the save ends, however it ends.
+cleanup() {
+  [ -n "$side" ] && rm -rf -- "$side"
+  return 0
+}
+
+# A folder took the name of the file: the file is inside it. It comes out again, under a name
+# of its own next to the folder, so that no text is lost and nothing is left inside.
+out_of_folder() {
+  out=$(dirname "$dst")/$(basename "$dst").saved
+  if [ -e "$out" ] || [ -L "$out" ]; then out=$out-$3; fi
+  src=$dst/stage
+  [ -e "$src" ] || src=$side/stage
+  if mv -n -- "$src" "$out" 2>/dev/null; then
+    cleanup
+    echo "The file is now at $out" >&2
+  else
+    cleanup
+    echo "The file is now at $src" >&2
+  fi
+  exit 19
+}
+
+case "$1" in
+look)
+  dst=$2
+  if [ -L "$dst" ]; then dst=$(resolve "$dst") || exit 1; fi
+  d=$(dirname "$dst")
+  side=$(mktemp -d "$d/.herdr-save-XXXXXX") || exit 1
+  trap 'cleanup; exit 130' INT TERM HUP
+  printf '%s\n' "$side"
+  if [ -e "$dst" ]; then
+    cat -- "$dst" > "$side/orig" || { cleanup; exit 1; }
+    printf 'present %s\n' "$dst"
+    cat -- "$side/orig"
+  else
+    printf 'absent %s\n' "$dst"
+  fi ;;
+part|done)
+  dst=$2
+  if [ -L "$dst" ]; then dst=$(resolve "$dst") || exit 1; fi
+  d=$(dirname "$dst")
+  side=$4
+  side_ok || exit 1
+  trap 'cleanup; exit 130' INT TERM HUP
+  # The text of the save is written in a file of our own, made for this save: it is created and
+  # never opened again by anybody else, and a link in place of it is never written through.
+  if [ "$6" = 1 ]; then ( set -C; : > "$side/new" ) 2>/dev/null || exit 1; fi
+  printf %s "$5" >> "$side/new" || exit 1
+  [ "$1" = part ] && exit 0
+  # The file is held while it is written, so that two saves of it at once cannot both write.
+  # The lock is a file in a folder of our own: a shared /tmp would let anybody else put a file
+  # there, and a lock that is not held is no lock at all, so it is taken or the save is not made.
+  lockbase=$XDG_RUNTIME_DIR
+  [ -n "$lockbase" ] || lockbase=$HOME
+  if [ -n "$lockbase" ] && [ -d "$lockbase" ] && [ ! -L "$lockbase" ]; then
+    lockdir=$lockbase/herdr-locks
+  else
+    lockdir=/tmp/herdr-locks-$(id -u)
+  fi
+  [ -L "$lockdir" ] && exit 1
+  mkdir -m 700 -p "$lockdir" 2>/dev/null || exit 1
+  chmod 700 "$lockdir" 2>/dev/null
+  # The folder is ours: one of another account, or a link in place of it, is not used.
+  [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || exit 1
+  [ "$(ls -dn "$lockdir" | cut -d " " -f 3)" = "$(id -u)" ] || exit 1
+  lock=$lockdir/herdr-$(printf %s "$dst" | cksum | cut -d " " -f 1).lock
+  # The lock is ours: a link in place of it is never opened, and never written through.
+  if [ -L "$lock" ] || [ -L "$lock.d" ]; then exit 1; fi
+  if command -v flock >/dev/null 2>&1; then
+    # Where flock is there, the lock is a file it holds: the kernel lets it go when the save is
+    # cut off.
+    if [ ! -e "$lock" ]; then ( set -C; : > "$lock" ) 2>/dev/null || exit 1; fi
+    exec 9>"$lock" || exit 1
+    flock -x 9 || exit 1
+  else
+    # Where flock is not there (a Mac has none), the lock is a folder of our own: making a
+    # folder is atomic, so two saves cannot both take it. The number of the save that holds it
+    # is written in it: a lock whose save is gone is taken again, and a lock whose save is
+    # still running is never taken away from it, however long that save takes.
+    tries=0
+    while :; do
+      if mkdir -- "$lock.d" 2>/dev/null; then break; fi
+      if [ ! -d "$lock.d" ]; then exit 1; fi
+      holder=$(cat -- "$lock.d/pid" 2>/dev/null)
+      case $holder in
+        '' | *[!0-9]*)
+          # The number is not there: the lock says nothing about a save, and how old it is says
+          # nothing either. It is not taken.
+          ;;
+        *)
+          # The save that holds the lock is not running any more: the lock is taken again.
+          if ! kill -0 "$holder" 2>/dev/null; then
+            rm -f -- "$lock.d/pid" 2>/dev/null
+            rmdir -- "$lock.d" 2>/dev/null
+          fi
+          ;;
+      esac
+      tries=$((tries + 1))
+      if [ "$tries" -gt 60 ]; then echo "Another save of this file is in progress" >&2; exit 1; fi
+      sleep 1
+    done
+    printf '%s\n' "$$" > "$lock.d/pid" || exit 1
+    # The lock is let go when the save ends, however it ends.
+    unlock() { rm -f -- "$lock.d/pid" 2>/dev/null; rmdir -- "$lock.d" 2>/dev/null; return 0; }
+    trap unlock 0
+  fi
+  if [ -e "$side/orig" ]; then
+    # It was there when it was read: it must be the same now, byte for byte.
+    if [ -d "$dst" ]; then cleanup; exit 17; fi
+    # The copy that takes the place of the file keeps the mode and the owner of the file. When
+    # they cannot be kept, the save is not made: the file stays as it is, with the mode and the
+    # owner it had.
+    if ! cp -p -- "$dst" "$side/stage" 2>/dev/null; then
+      cleanup
+      echo "The mode and the owner of the file could not be kept" >&2
+      exit 1
+    fi
+    cmp -s -- "$side/stage" "$side/orig" || { rm -f -- "$side/stage"; exit 17; }
+    # The text is the same as what is there: nothing to write, and the file keeps its time.
+    if cmp -s -- "$side/stage" "$side/new"; then cleanup; exit 0; fi
+    cat -- "$side/new" > "$side/stage" || { cleanup; exit 1; }
+    # The file must still be what it was: a change that landed while the text was written
+    # would be lost by the rename, so it is looked for again, right before it.
+    if ! cmp -s -- "$dst" "$side/orig"; then rm -f -- "$side/stage"; exit 17; fi
+    # The name must be the file's own: a folder that took it would take the file inside it.
+    if [ -d "$dst" ]; then cleanup; exit 17; fi
+    # The copy takes the name of the file in one step: it is in the folder of the file, so the
+    # rename is in one file system and the file is never half written.
+    mv -- "$side/stage" "$dst" || { cleanup; exit 1; }
+    if [ -d "$dst" ]; then out_of_folder; fi
+  else
+    # It was not there when it was read: it must not be there now.
+    if [ -e "$dst" ] || [ -L "$dst" ]; then exit 17; fi
+    cp -- "$side/new" "$side/stage" || { cleanup; exit 1; }
+    # The name is claimed with a link, which fails when the name is taken.
+    if ! ln -- "$side/stage" "$dst" 2>/dev/null; then
+      rm -f -- "$side/stage"
+      exit 17
+    fi
+    if [ -d "$dst" ]; then out_of_folder; fi
+  fi
+  cleanup
+  exit 0 ;;
+drop)
+  dst=$2
+  if [ -L "$dst" ]; then dst=$(resolve "$dst") || dst=$2; fi
+  d=$(dirname "$dst")
+  side=$4
+  if [ -n "$side" ]; then side_ok && rm -rf -- "$side"; fi ;;
+esac

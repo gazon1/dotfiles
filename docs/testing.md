@@ -57,4 +57,25 @@ hand, in the contexts the shortcut tests name.
 ## CI
 
 `.github/workflows/checks.yml` runs `npm test` on every pull request and on every push to
-`main`: the same command, the same suite.
+`main`: the same command, the same suite. It runs on macOS as well as on Linux, and there it
+also checks that the shell of the mods parses (`sh -n`): the shell of macOS is not the shell of
+Linux, and a test that pretends a program is missing says nothing about the program on the
+machine that has it.
+
+## The shell of the mods
+
+The file operations of the Explorer and the save of the Search and of the editor are shell
+scripts, and they are files of their own:
+
+    dot_config/herdr-app/mods/file-explorer/scripts/{move,make,copy}.sh
+    dot_config/herdr-app/mods/{project-search,file-editor}/remote.sh
+
+The mod reads them when it needs them, so they can be read, changed and checked as shell, and
+not as a string in a JavaScript file. They can also be run by hand, on a folder of one's own,
+without Herdr:
+
+    sh -n dot_config/herdr-app/mods/file-explorer/scripts/copy.sh
+    sh dot_config/herdr-app/mods/file-explorer/scripts/copy.sh /tmp/a.txt /tmp "a" .txt 0
+
+What each script answers is written at the top of it: the arguments, and the number it exits
+with.

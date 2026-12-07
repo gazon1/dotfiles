@@ -2,6 +2,9 @@ name: Checks
 
 # The pure Node suite: the same command the contributor runs locally (npm test).
 # It needs nothing but Node, so it runs on every pull request and push.
+# It runs on macOS too: the scripts of the mods are run by the shell of the machine, and the
+# shell of macOS is not the shell of Linux (no flock there, and other differences). A test that
+# pretends a program is missing does not say what the program does on the machine that has it.
 
 on:
   pull_request:
@@ -17,8 +20,12 @@ concurrency:
 
 jobs:
   tests:
-    name: Tests
-    runs-on: ubuntu-latest
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,3 +35,5 @@ jobs:
           node-version: lts/*
       - name: Run every mod's tests
         run: npm test
+      - name: Check that the shell of the mods parses
+        run: for f in $(find dot_config/herdr-app -name '*.sh'); do sh -n "$f" || exit 1; done

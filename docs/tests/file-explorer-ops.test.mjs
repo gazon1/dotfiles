@@ -4,10 +4,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { functionsFrom } from "./mod-view.mjs";
 import { sh, scratch } from "./shell.mjs";
 
 const OPS = new URL("../../dot_config/herdr-app/mods/file-explorer/ops.js", import.meta.url);
+// The app home: the mod reads the scripts of its operations from it.
+const APP = fileURLToPath(new URL("../../dot_config/herdr-app", import.meta.url));
 
 // The scripts the mod ran, so that a test can run one of them with its own arguments, and
 // the PATH the scripts are run with, so that a test can put something else in it.
@@ -18,6 +21,8 @@ const host = {
     ran.push(args);
     return Promise.resolve(sh(args[1], args.slice(3), { env: { ...process.env, PATH: path } }));
   },
+  appHome: () => APP,
+  readTextFile: (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } },
   focused: () => null, panes: () => [], run: () => {}, shared: () => null, setShared: () => {},
   window: () => null,
 };
@@ -276,4 +281,135 @@ test("a file put back from the Trash is put back", async () => {
   assert.deepEqual({ ...done }, {});
   assert.equal(read(join(dir, "b.txt")), "SOURCE");
   assert.equal(existsSync(join(dir, "trashed.txt")), false);
+});
+
+
+// A fake program: a shell script that is put in the PATH of the scripts.
+const fake = (dir, name, lines) => {
+  write(join(dir, name), lines.join("\n") + "\n");
+  chmodSync(join(dir, name), 0o755);
+};
+
+test("a copy is made, under a name of its own", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "hello");
+  const done = await perform({ op: "copy", root: dir, on: null, from: "a.txt", dir: false });
+  assert.equal(done.name, "a copy.txt");
+  assert.equal(read(join(dir, "a copy.txt")), "hello");
+  assert.equal(read(join(dir, "a.txt")), "hello");
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
+});
+
+test("a name that is taken in between is not overwritten", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "SOURCE");
+  // Another program takes the name of the copy at the very moment the copy claims it: the
+  // link that claims a name fails, and the copy goes under the next name.
+  const tools = scratch("fake");
+  fake(tools, "ln", [
+    "#!/bin/sh",
+    'home=$(dirname "$0")',
+    'for a in "$@"; do last=$a; done',
+    'if [ ! -e "$home/.used" ]; then',
+    '  touch "$home/.used"',
+    '  printf OTHER > "$last"',
+    "  exit 1",
+    "fi",
+    'exec /bin/ln "$@"',
+  ]);
+  path = tools + ":" + process.env.PATH;
+  let done;
+  try { done = await perform({ op: "copy", root: dir, on: null, from: "a.txt", dir: false }); }
+  finally { path = process.env.PATH; }
+  assert.equal(done.name, "a copy 2.txt");
+  assert.equal(read(join(dir, "a copy.txt")), "OTHER");
+  assert.equal(read(join(dir, "a copy 2.txt")), "SOURCE");
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
+});
+
+test("a folder that takes the name in between does not swallow the copy", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "SOURCE");
+  // A folder takes the name of the copy: the link that claims the name goes inside it, and
+  // comes out again -- nothing of ours is left there, and the copy is not lost.
+  const tools = scratch("fake");
+  fake(tools, "ln", [
+    "#!/bin/sh",
+    'home=$(dirname "$0")',
+    'for a in "$@"; do last=$a; done',
+    'if [ ! -e "$home/.used" ]; then',
+    '  touch "$home/.used"',
+    '  mkdir -p "$last"',
+    "fi",
+    'exec /bin/ln "$@"',
+  ]);
+  path = tools + ":" + process.env.PATH;
+  let done;
+  try { done = await perform({ op: "copy", root: dir, on: null, from: "a.txt", dir: false }); }
+  finally { path = process.env.PATH; }
+  assert.equal(done.name, "a copy 2.txt");
+  assert.deepEqual(readdirSync(join(dir, "a copy.txt")), []);
+  assert.equal(read(join(dir, "a copy 2.txt")), "SOURCE");
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
+});
+
+test("a copy that fails leaves nothing behind", async () => {
+  const dir = scratch("explorer");
+  write(join(dir, "a.txt"), "hello");
+  // The copy itself fails: nothing of it is left in the folder.
+  const tools = scratch("fake");
+  fake(tools, "cp", ["#!/bin/sh", "exit 1"]);
+  path = tools + ":" + process.env.PATH;
+  let done;
+  try { done = await perform({ op: "copy", root: dir, on: null, from: "a.txt", dir: false }); }
+  finally { path = process.env.PATH; }
+  assert.match(done.error ?? "", /could not be copied/);
+  assert.equal(read(join(dir, "a.txt")), "hello");
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
+});
+
+test("a folder is copied, with what is in it", async () => {
+  const dir = scratch("explorer");
+  mkdirSync(join(dir, "one"));
+  write(join(dir, "one", "f.txt"), "x");
+  const done = await perform({ op: "copy", root: dir, on: null, from: "one", dir: true });
+  assert.equal(done.name, "one copy");
+  assert.equal(read(join(dir, "one copy", "f.txt")), "x");
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
+});
+
+test("a folder that takes the name in between does not swallow a copied folder", async () => {
+  const dir = scratch("explorer");
+  mkdirSync(join(dir, "one"));
+  write(join(dir, "one", "f.txt"), "x");
+  // A folder takes the name of the copied folder: the copy goes inside it, comes out again,
+  // and the copy is made under the next name.
+  const tools = scratch("fake");
+  fake(tools, "mv", [
+    "#!/bin/sh",
+    'home=$(dirname "$0")',
+    'for a in "$@"; do last=$a; done',
+    'if [ ! -e "$home/.used" ]; then',
+    '  touch "$home/.used"',
+    '  mkdir -p "$last"',
+    "fi",
+    'exec /bin/mv "$@"',
+  ]);
+  path = tools + ":" + process.env.PATH;
+  let done;
+  try { done = await perform({ op: "copy", root: dir, on: null, from: "one", dir: true }); }
+  finally { path = process.env.PATH; }
+  assert.equal(done.name, "one copy 2");
+  assert.deepEqual(readdirSync(join(dir, "one copy")), []);
+  assert.equal(read(join(dir, "one copy 2", "f.txt")), "x");
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith(".herdr")), []);
+});
+
+test("a folder is not copied into itself", async () => {
+  const dir = scratch("explorer");
+  mkdirSync(join(dir, "one", "inner"), { recursive: true });
+  await perform({ op: "copy", root: dir, on: null, from: "one", dir: true });
+  const script = ran.at(-1)[1];
+  const into = sh(script, [join(dir, "one"), join(dir, "one", "inner"), "one", "", "1"]);
+  assert.equal(into.code, 22);
 });
