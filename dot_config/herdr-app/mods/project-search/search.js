@@ -35,7 +35,8 @@ export const literal = (path) => path.replace(/[\\*?[\]{}!]/g, "\\$&").replace(/
 // ripgrep's arguments. The folder searched is the one it runs in, named (`./`): with no path
 // it may read its input instead.
 export function args(o) {
-  const a = ["--json", "--no-messages", "--hidden", "--max-count", String(PER_FILE), o.cs ? "--case-sensitive" : "--ignore-case"];
+  // Nothing is silenced: what ripgrep could not read is said, and the panel says it too.
+  const a = ["--json", "--hidden", "--max-count", String(PER_FILE), o.cs ? "--case-sensitive" : "--ignore-case"];
   if (o.word) a.push("--word-regexp");
   if (!o.regex) a.push("--fixed-strings");
   if (o.ignored) a.push("--no-ignore");
@@ -83,13 +84,17 @@ const flat = (s) => s.replace(/[\t\r\n]/g, " ");
 // (pieces()). The summary, ripgrep's last record, says the answer is whole.
 export function parse(out, fallback = null, most = MOST) {
   const files = new Map();
-  let count = 0, capped = false, whole = false;
+  let count = 0, capped = false, whole = false, errors = 0;
   for (let at = 0; at < out.length; ) {
     const nl = out.indexOf("\n", at);
     // A line cut short: the output was.
     if (nl < 0) break;
     if (!out.startsWith(MATCH, at)) {
-      if (out.startsWith(SUMMARY, at) && out.slice(nl - SUMMARY_END.length, nl) === SUMMARY_END) whole = true;
+      if (out.startsWith(SUMMARY, at) && out.slice(nl - SUMMARY_END.length, nl) === SUMMARY_END) {
+        whole = true;
+        // What ripgrep counted of the files it could not read, when it says it (some versions do).
+        try { const s = JSON.parse(out.slice(at, nl))?.data?.stats?.io_error; if (typeof s === "number") errors += s; } catch { }
+      }
       at = nl + 1;
       continue;
     }
@@ -128,7 +133,7 @@ export function parse(out, fallback = null, most = MOST) {
   }
   if (!whole) capped = true;
   const list = [...files.values()].filter((f) => f.matches.length).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { files: list, count, capped: capped && count > 0 };
+  return { files: list, count, capped: capped && count > 0, errors };
 }
 
 // What a row shows of a match's line: { before, shown, after }, worked out once.

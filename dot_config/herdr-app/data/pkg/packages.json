@@ -1312,7 +1312,7 @@
         "main.js": "1030442fb4f6be1c3f31c346106c653107dc48ce",
         "match.js": "6d09add495f39c5529e81f3be6c76daf62beddcd",
         "mod.json": "091763f6fb912af10e0eea42bae8c1f7d17c0117",
-        "ops.js": "079ccf151ade78343168ea36ad7783fcd89c2984"
+        "ops.js": "842345d5d4963380d47854d283128b99646783c9"
       },
       "keys": [
         {
@@ -1335,7 +1335,9 @@
         }
       ],
       "kind": "mod",
-      "modified": [],
+      "modified": [
+        "ops.js"
+      ],
       "name": "go-to-file",
       "path": "packages/go-to-file/mods/go-to-file",
       "source": "stefanoginella/herdr-powertools"
@@ -1353,16 +1355,16 @@
         "expand.svg": "df48f9c89e3512ba8be60b68428832f1d481065a",
         "external-apps.js": "4508b72129c7478375a58df336ba3190d1f5d31b",
         "fieldkeys.js": "13514af55e778e0e0ad9ff9fdf0016fc9071fa18",
-        "main.js": "2b65f75eca03e2a9ca3583b32fa98c5f4021defb",
+        "main.js": "3eb1f8a8bb43b77d1e5f73d2799c7a9797057e9d",
         "menu.js": "3e59ef67e561cd5e63d70588039ba0d505ee2991",
         "mod.json": "d56a0f7a39f646ade3539b7909cfb9efa52b1ea6",
         "more.svg": "49cd9048ae7a4e75cf99e08e6192401aa8dd7b1b",
-        "ops.js": "5e3d97ccc5b7f7f8ae90a29044fa5b9251f9d1ad",
+        "ops.js": "983f71c1c4eb4c7adce1455bb3a2adf0ec35df89",
         "refresh.svg": "d3750eb797dc5d965bbcaf319bddf07687a5b5a0",
         "remote.js": "6db61c13abd3e4cd07e7c92a3752e31591167aba",
         "replace-all.svg": "07de3aa93f3ae0eef7fbf317ecb7c9a8d4541006",
         "replace.svg": "9f82f96ee4420bc6268738c7f825d618ca7bfc80",
-        "search.js": "58c05ad1dff05408048d4f0af71b585ccbcece19"
+        "search.js": "fc8ae9cdfc602bcad6e691266087154958c0fd18"
       },
       "keys": [
         {
@@ -1434,7 +1436,10 @@
       ],
       "kind": "mod",
       "modified": [
-        "remote.js"
+        "main.js",
+        "ops.js",
+        "remote.js",
+        "search.js"
       ],
       "name": "project-search",
       "path": "packages/project-search/mods/project-search",

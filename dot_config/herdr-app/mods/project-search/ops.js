@@ -51,8 +51,13 @@ export function take(panel) {
 // While it runs, its shell's number is in a file named after $3, the search's token, for
 // stop(). The awk program is $4. The rest of the arguments are ripgrep's own (search.js): a
 // query or a filter is never part of this text.
+// ripgrep's own answer is kept too, in a file of its own: what it said about the files it could
+// not read is not to be lost, and a search that failed is not to look like one that found
+// nothing. 1: it found nothing, 141: it was cut short (it had nowhere to write). Any other
+// number: it failed.
 const PID_FILE = 'f="${TMPDIR:-/tmp}/herdr-project-search.$t"';
-const FIND = `command -v rg >/dev/null 2>&1 || exit 127; n=$1; c=$2; t=$3; p=$4; shift 4; ${PID_FILE}; echo $$ > "$f"; rg "$@" | LC_ALL=C awk -v n="$n" "$p" | head -c "$c"; s=$?; rm -f "$f"; exit $s`;
+const STATUS_FILE = 's="${TMPDIR:-/tmp}/herdr-project-search.status.$t"';
+const FIND = `command -v rg >/dev/null 2>&1 || exit 127; n=$1; c=$2; t=$3; p=$4; shift 4; ${PID_FILE}; ${STATUS_FILE}; echo $$ > "$f"; { rg "$@"; echo $? > "$s"; } | LC_ALL=C awk -v n="$n" "$p" | head -c "$c"; code=$(cat "$s" 2>/dev/null); rm -f "$f" "$s"; case "$code" in ""|0|1|141) exit 0;; *) exit "$code";; esac`;
 const KEEP = 'index($0, "{\\"type\\":\\"match\\"") == 1 { if (++k > n) exit; print; next } index($0, "{\\"data\\":") == 1 { print }';
 // Ends the search whose token is $1: ripgrep and the rest of its pipeline, its shell's
 // children. A search already over has no file, and nothing happens.
@@ -86,7 +91,13 @@ export async function find(root, on, o, stale, id) {
   let found;
   try { found = search.parse(done.stdout, search.plain(o)); }
   catch (e) { return { error: `ripgrep's answer could not be read: ${e?.message ?? e}` }; }
-  if (!found.count && done.stderr.trim()) return { error: search.reason(done.stderr), pattern: /regex parse error|error parsing/i.test(done.stderr) };
+  // What ripgrep said on its error stream: why it could not search everything it was asked to.
+  const said = done.stderr.trim(), lines = said ? said.split("\n").filter(Boolean) : [];
+  // A search that failed is not a search that found nothing: it says what went wrong.
+  if (done.code !== 0 && !found.count) return { error: search.reason(said) || `ripgrep could not search (${done.code})`, pattern: /regex parse error|error parsing/i.test(said) };
+  if (!found.count && lines.length) return { error: search.reason(said), pattern: /regex parse error|error parsing/i.test(said) };
+  // What was found is still what was found, but not everything was looked at: the panel says so.
+  if (lines.length) found.errors = (found.errors ?? 0) + lines.length;
   return found;
 }
 

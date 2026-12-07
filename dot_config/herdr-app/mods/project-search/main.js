@@ -806,6 +806,8 @@ export default class ProjectSearch extends View {
     else {
       text = !r.count ? "No results" : `${count(r.count, "result", "results")} in ${count(r.files.length, "file", "files")}`;
       if (r.capped) text += " · there are more";
+      // Some files could not be read: what was found is found, but it is not everything.
+      if (r.errors) text += ` · ${count(r.errors, "file", "files")} could not be read`;
       if (waiting) text += " · searching…"; else if (!this.fresh()) text += " · ↩ to search again";
     }
     return h_flex().id("ps-status").h(26).flex_none().pl(12).pr(8).gap(4).items_center().border_b(1).border_color(t.border)
