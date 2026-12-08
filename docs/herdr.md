@@ -27,6 +27,7 @@ What is in the tree:
 | `dot_config/herdr-app/mods/file-editor/` | this repository: our own file editor |
 | `dot_config/herdr-app/mods/git-panel-gpt/` | this repository: the Git panel |
 | `dot_config/herdr-app/mods/my-agents/` | this repository: the Agents sidebar list |
+| `dot_config/herdr-app/mods/usage/` | this repository: the Usage block of the sidebar |
 | `dot_config/herdr-app/mods/github-tabs/` | this repository: the tab bar of the GitHub/ChatGPT review |
 | `dot_config/herdr-app/mods/editor-links/` | this repository: opens a path in that editor |
 | `dot_config/herdr-app/mods/pkg/` | this repository: herdr-pkg, the package manager |
@@ -101,6 +102,12 @@ ChatGPT in the browser that is already open. Every write goes through `mods/git-
 which checks the checkout, the branch and the refs the action was based on before it runs
 anything, and the diff of a file is shown by our own `mods/git-diff`.
 
+`herdr-app check` loads the panel, but it does not reach every line of it: the pull request of a
+branch with conflicts is drawn by a line of code that nothing else runs. That line is drawn by a
+test of its own (`mods/git-panel-gpt/render.test.mjs`), against elements that are a stand-in for
+the app's own, so that a name used where a method belongs - `.flex_none` instead of
+`.flex_none()` - is caught there as it is in the app: the name after it is not a function.
+
 The upstream Git Client ([dougcunha/herdr-mods](https://github.com/dougcunha/herdr-mods/tree/main/git-client-app),
 `mods/git-client`, read at commit `28fcdc9dd08bc4ff67ea22bbf55924c3af9da87c`) was evaluated as a
 replacement and **not adopted** (issue #16). It is good code, and it loads on this app:
@@ -120,12 +127,70 @@ Nothing of the app's own went with it. The app brings its own `changes` panel - 
 committed yet - and its own `main` layout still uses it; the panel that was removed here was the
 one this repository had taken over, and the only thing that used it was `main-edited.json`.
 
+## The Usage block
+
+`mods/usage` is the Usage block of the sidebar: the plan limits of the providers this setup
+uses. The presentation is Over9k's ([herunan/herdr-over9k](https://github.com/herunan/herdr-over9k),
+MIT, and its `LICENSE` is kept next to the mod): one row per provider with its limits, when its
+fullest limit resets and how much of it is used; a click opens every limit as a bar; the block's
+height follows what is shown, and a sidebar folded to its rail shows a cell per provider.
+
+How the numbers are kept current is this repository's own. The endpoint is asked once a minute,
+never twice at the same time, and never while the window is not shown; a block that was made while
+the window was hidden asks for its numbers as soon as it is shown. The polling is one task of the
+view (`cx.spawn`), so it ends with the block and holds no context of its own. A request that has
+already begun is not stopped when the window hides - the app cannot cancel it - only the next poll
+waits for the window to come back. A request is given up on after ten seconds, headers and body
+together: that is the deadline of the wait, not a cancellation - the app has no `AbortController`,
+and its own transport gives a request up after thirty seconds - so the next poll waits for the
+running request instead of starting a second one beside it. A refresh that fails keeps the numbers
+that were there and marks them stale instead of emptying the block, and says why it failed; a
+number that is older than fifteen minutes is stale as well. The three states of a provider - a
+quota, an answer without a quota, and a failure to get an answer - are shown as three things. The
+key is read with a five second limit, and a shell that could not run is told from a shell that found
+no key. The block measures its own width in both of its forms, so that the sidebar folded to its
+rail is the state of the window and not a number read out of the layout file, and the block leaves
+the rail again when the sidebar is unfolded. A window whose reset time has passed is left out of
+the row instead of being shown as a minute that is left, and the row says that the quota has reset.
+
+What is read is not Over9k's. Claude, Codex and Gemini are not read at all - this setup has no
+account with them, and their readers would only be dead code. MiniMax is read from its
+documented token plan endpoint, with the plan key the app has in its environment
+(`MINIMAX_API_KEY`): the key is read at runtime, is never written in this repository, and never
+becomes an argument of a command. Command Code is read from the same alpha billing routes its
+CLI and CodexBar use, with `COMMANDCODE_API_KEY`: the 5-hour and weekly windows come from
+`/alpha/billing/credits`, and the monthly grant is sized by that answer or the subscription's
+plan. These routes have no compatibility promise, so a changed shape is reported instead of
+guessed around. What each value is and where it comes from is in
+[provider-contracts.md](provider-contracts.md).
+
+### The window smoke test
+
+`herdr-app check` proves that the mod loads and renders once; it does not exercise the layout or
+state transitions. Do this short check in the real window after a change to Usage:
+
+1. Start Herdr: `Loading…` is shown, then the provider rows replace it.
+2. Remove or break one provider key: that provider shows why it could not read the key, and the
+   other provider still loads.
+3. With data already shown, make a refresh fail (for example, disconnect the network): the old
+   numbers stay, marked stale, with the reason beside them.
+4. Click a provider row: its limits open as bars; click it again and they close.
+5. Fold the sidebar to its rail and unfold it: the block becomes one cell per provider and returns
+   to rows without restarting Herdr.
+6. Drag the sidebar width: the row switches between rows and rail at the narrow width, and its
+   height follows the content.
+7. Wait for or inject a reset time that has passed: that window disappears instead of showing
+   `0m`, and a provider with no live window says `Quota reset`.
+8. After a successful Command Code answer, force an authoritative `unavailable` answer: its old
+   limits disappear; a later request error must not bring them back.
+
 ## The layout
 
 `dot_config/herdr-app/layouts/my-layout.json` is the layout in use. What is in it:
 
 * the sidebar: spaces, the **Agents** list (`my-agents`, ours: it says the pull request of
-  every agent) and the footer;
+  every agent), the **Usage** block (`usage`, ours: the plan limits of MiniMax and Command
+  Code) and the footer;
 * the tab bar (`github-tabs`), which is where the pull requests of the GitHub/ChatGPT review get
   a tab each;
 * the panel stack `panel-body`, whose child IDs are kept as they were:
@@ -201,6 +266,7 @@ Three different things, none of which replaces the others:
        herdr-app check ~/.config/herdr-app/mods/project-search
        herdr-app check ~/.config/herdr-app/mods/go-to-file
        herdr-app check ~/.config/herdr-app/mods/file-editor
+       herdr-app check ~/.config/herdr-app/mods/usage
 
 3. **The window** - the smoke test no suite replaces: switch the layout, focus the terminal and
    the editor, search in a local and in a remote project, copy and move a file in the Explorer,
