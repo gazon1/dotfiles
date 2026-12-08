@@ -37,6 +37,18 @@ test("24-hour times cover midnight through the last minute", () => {
   assert.equal(takeDue("ship @today 09:00", now).due, "2026-12-08 09:00");
 });
 
+test("a bare hour after a day follows the documented shorthand", () => {
+  assert.equal(takeDue("ship @fri 0", now).due, "2026-12-11 00:00");
+  assert.equal(takeDue("ship @fri 1", now).due, "2026-12-11 13:00");
+  assert.equal(takeDue("ship @fri 7", now).due, "2026-12-11 19:00");
+  assert.equal(takeDue("ship @fri 8", now).due, "2026-12-11 08:00");
+  assert.equal(takeDue("ship @fri 9", now).due, "2026-12-11 09:00");
+  assert.equal(takeDue("ship @fri 12", now).due, "2026-12-11 12:00");
+  assert.equal(takeDue("ship @fri 13", now).due, "2026-12-11 13:00");
+  assert.equal(takeDue("ship @fri 23", now).due, "2026-12-11 23:00");
+  assert.match(takeDue("ship @fri 24", now).error, /Invalid due time/);
+});
+
 test("invalid 24-hour values are rejected", () => {
   assert.match(takeDue("ship @24:00", now).error, /Invalid due time/);
   assert.match(takeDue("ship @12:60", now).error, /Invalid due time/);

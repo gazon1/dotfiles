@@ -32,7 +32,6 @@ async function repo(root, name = "repo") {
 function runCli(args, { cwd, xdg, extraEnv = {} } = {}) {
   return new Promise((resolve) => {
     const env = { ...process.env, XDG_DATA_HOME: xdg, ...extraEnv };
-    delete env.OVER9K_TODOS_LOCK_HELD;
     const child = spawn(cli, args, { cwd, env });
     let stdout = "", stderr = "";
     child.stdout.on("data", (data) => { stdout += data; });
@@ -122,6 +121,22 @@ test("direct store mutations are refused unless the CLI owns the flock", async (
   const root = await temp(t), folder = await repo(root), project = await resolveProject(folder, path.join(root, "data"));
   await assert.rejects(() => add(project, "not locked"), /flock/i);
   assert.equal((await readList(project)).rawHash, null);
+});
+
+test("a fake lock environment does not bypass flock", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root);
+  const env = { OVER9K_TODOS_LOCK_HELD: "1" };
+  const writes = await Promise.all([
+    runCli(["add", "first", "--project", folder], { xdg, extraEnv: env }),
+    runCli(["add", "second", "--project", folder], { xdg, extraEnv: env }),
+  ]);
+  assert.deepEqual(writes.map((result) => result.code), [0, 0]);
+  assert.deepEqual(new Set((await listed(folder, xdg)).items.map((item) => item.text)), new Set(["first", "second"]));
+
+  const internal = await runCli(["--locked", "add", "must not land", "--project", folder], { xdg, extraEnv: env });
+  assert.equal(internal.code, 75);
+  assert.match(internal.stderr, /inherited flock descriptor/i);
+  assert.equal((await listed(folder, xdg)).items.length, 2);
 });
 
 test("malformed lists are rejected and left untouched", async (t) => {
@@ -269,6 +284,9 @@ test("a held flock blocks writes, and killing its owner releases the lock", asyn
   const blocked = await runCli(["add", "must not land", "--project", folder], { xdg, extraEnv: { OVER9K_TODOS_LOCK_WAIT_SECONDS: "0.2" } });
   assert.equal(blocked.code, 75);
   assert.match(blocked.stderr, /flock|lock/i);
+  const bypass = await runCli(["--locked", "add", "bypass", "--project", folder], { xdg });
+  assert.equal(bypass.code, 75);
+  assert.match(bypass.stderr, /inherited flock descriptor/i);
   const closed = new Promise((resolve) => holder.once("close", resolve));
   process.kill(-holder.pid, "SIGKILL");
   await closed;

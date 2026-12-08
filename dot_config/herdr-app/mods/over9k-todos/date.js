@@ -42,8 +42,10 @@ function readTime(value, loose = false) {
     if (hour > 12 || hour === 0) return null;
     if (hour === 12) hour = 0;
     if (suffix[0] === "p") hour += 12;
-  } else if (loose && hour >= 1 && hour <= 7) hour += 12;
-  else if (hour < 13 || hour > 23) return null;
+  } else if (loose) {
+    if (hour > 23) return null;
+    if (hour >= 1 && hour <= 7) hour += 12;
+  } else if (hour < 13 || hour > 23) return null;
   return `${pad(hour)}:00`;
 }
 
@@ -93,7 +95,7 @@ function looksLikeDate(word) {
 }
 
 function looksLikeTime(word) {
-  return /^\d{1,2}:\d{2}$/.test(word) || /^\d{1,2}(?:am|pm)$/i.test(word);
+  return /^\d{1,2}$/.test(word) || /^\d{1,2}:\d{2}$/.test(word) || /^\d{1,2}(?:am|pm)$/i.test(word);
 }
 
 // The first @word is a due expression when it is one of the supported forms.

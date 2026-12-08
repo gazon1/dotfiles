@@ -39,13 +39,14 @@ Markdown file atomically; a concurrent or malformed list fails instead of
 being overwritten.`;
 
 function parse(argv) {
-  const opts = { json: false, all: false, project: null, identity: null, expect: undefined, due: undefined };
+  const opts = { json: false, all: false, locked: false, project: null, identity: null, expect: undefined, due: undefined };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--") { rest.push(...argv.slice(i + 1)); break; }
     if (arg === "--json") opts.json = true;
     else if (arg === "--all") opts.all = true;
+    else if (arg === "--locked") opts.locked = true;
     else if (arg === "-p" || arg === "--project") opts.project = argv[++i] ?? (() => { throw new TodoError(`${arg} needs a folder.`, 2); })();
     else if (arg === "--identity") opts.identity = argv[++i] ?? (() => { throw new TodoError("--identity needs a value.", 2); })();
     else if (arg === "--expect") {
@@ -68,10 +69,12 @@ async function project(opts) {
 
 function runLocked(target) {
   const wait = process.env.OVER9K_TODOS_LOCK_WAIT_SECONDS || "5";
-  const child = spawnSync("flock", ["-w", wait, "-E", "75", `${target.path}.lock`, process.execPath, SELF, ...process.argv.slice(2)], {
+  const args = process.argv.slice(2);
+  const stop = args.indexOf("--");
+  if (stop >= 0) args.splice(stop, 0, "--locked"); else args.push("--locked");
+  const child = spawnSync("flock", ["-w", wait, "-E", "75", `${target.path}.lock`, process.execPath, SELF, ...args], {
     stdio: ["ignore", "inherit", "pipe"],
     encoding: "utf8",
-    env: { ...process.env, OVER9K_TODOS_LOCK_HELD: "1" },
   });
   if (child.error?.code === "ENOENT") throw new TodoError("flock is required for safe To-do writes; it was not found.", 75);
   if (child.error) throw new TodoError(`Could not start flock: ${child.error.message}`, 75);
@@ -124,7 +127,7 @@ async function main() {
   if (command === "info") return printList(await readList(await project(opts)), opts.json);
 
   const target = await project(opts);
-  if (process.env.OVER9K_TODOS_LOCK_HELD !== "1") {
+  if (!opts.locked) {
     await fs.mkdir(target.dataDir, { recursive: true, mode: 0o700 });
     return runLocked(target);
   }

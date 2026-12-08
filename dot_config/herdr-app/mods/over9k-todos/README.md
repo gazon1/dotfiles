@@ -54,6 +54,9 @@ The kernel releases the lock on process death, so a crashed writer does not
 disable the store. `--expect HASH` makes the panel act only on the snapshot it
 drew.
 
+The internal mutation path verifies that the process inherited the lock file
+descriptor. An environment variable or a hidden CLI flag cannot bypass `flock`.
+
 `<file>.lock` may remain after any write. That is only the lock's inode; it does
 not mean the lock is held. Never delete a running process's lock to work around
 contention.
@@ -63,6 +66,9 @@ names, `@nextweek`, `@eom`, `@HH:MM`, `@9am`, `@in2h`, `@in3d`, and explicit
 `@YYYY-MM-DD` dates, optionally followed by a time. Explicit dates are validated
 before storage, and display uses `Intl.DateTimeFormat` rather than changing the
 stored value.
+
+After a day or weekday, a bare hour is also accepted: `0` is midnight, `1–7`
+mean 13:00–19:00, `8–12` stay in the morning/noon, and `13–23` use 24-hour time.
 
 ## Agent compatibility
 

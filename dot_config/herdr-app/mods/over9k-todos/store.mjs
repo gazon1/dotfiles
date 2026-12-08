@@ -180,6 +180,19 @@ async function readRaw(file) {
   }
 }
 
+async function assertLocked(file) {
+  const lock = path.resolve(`${file}.lock`);
+  let descriptors;
+  try { descriptors = await fs.readdir("/proc/self/fd"); }
+  catch (error) { throw new TodoError(`Could not verify the To-do lock: ${error.message}`, 75); }
+  for (const descriptor of descriptors) {
+    try {
+      if (path.resolve(await fs.readlink(`/proc/self/fd/${descriptor}`)) === lock) return;
+    } catch {}
+  }
+  throw new TodoError("A task mutation must run with an inherited flock descriptor.", 75);
+}
+
 export async function readList(project) {
   const raw = await readRaw(project.path);
   if (raw === null) return { ...project, raw: null, rawHash: null, items: [] };
@@ -216,7 +229,7 @@ export async function listAll(dir = dataDir()) {
 }
 
 export async function mutate(project, change, expected) {
-  if (process.env.OVER9K_TODOS_LOCK_HELD !== "1") throw new TodoError("A task mutation must run through todo.mjs while it holds the flock lock.", 75);
+  await assertLocked(project.path);
   await fs.mkdir(project.dataDir, { recursive: true, mode: 0o700 });
   const raw = await readRaw(project.path);
   const before = raw === null ? null : sha256(raw);

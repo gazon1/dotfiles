@@ -36,6 +36,7 @@ export default class Todos extends View {
     this.cliOk = false;
     this.refreshing = null;
     this.runningAgents = [];
+    this.folderIdentities = new Map();
     try { this.mode = localStorage.getItem("todos.mode") === "all" ? "all" : "here"; } catch { this.mode = "here"; }
     this.filter = null;
     this.editing = null; // { identity, id, text }
@@ -111,6 +112,7 @@ export default class Todos extends View {
       this.lists = lists;
     })();
     try { await this.refreshing; } finally { this.refreshing = null; }
+    if (this.cliOk) await this.refreshFolderIdentities(cx); else this.folderIdentities.clear();
     await this.refreshAgents(cx);
     cx.notify();
   }
@@ -134,6 +136,22 @@ export default class Todos extends View {
     const found = await runningIn(agents(), panes(), spaces(), folder, identityOf, canonicalize).catch(() => []);
     if (folder !== this.hereFolder) return;
     this.runningAgents = found.sort((a, b) => (b.address === this.lastAgent) - (a.address === this.lastAgent));
+    cx.notify();
+  }
+
+  async refreshFolderIdentities(cx) {
+    const folders = [...new Set([...spaces().filter((space) => !space.machine).map((space) => (space.folder ?? "").replace(/\/+$/, "")),
+      ...Object.keys(shared("projects.names") ?? {}), ...(shared("projects.pinned") ?? []), ...(shared("projects.auto") ?? [])].filter((folder) => folder && folder !== home()))];
+    for (const folder of folders) {
+      try {
+        const result = await exec(this.cli, ["identity", "--json", "--project", folder], { timeout: 5000 });
+        if (result.code !== 0) throw new Error(result.stderr);
+        const answer = JSON.parse(result.stdout);
+        this.folderIdentities.set(folder, { identity: answer.identity, git: answer.git });
+      } catch {
+        this.folderIdentities.delete(folder);
+      }
+    }
     cx.notify();
   }
 
@@ -178,8 +196,9 @@ export default class Todos extends View {
       ...Object.keys(shared("projects.names") ?? {}), ...(shared("projects.pinned") ?? []), ...(shared("projects.auto") ?? [])].filter((folder) => folder && folder !== home()))];
     for (const folder of folders) {
       const key = folder.split("/").pop(), name = this.name(folder);
-      if (targets.some((target) => target.folder === folder || (target.key.toLowerCase() === key.toLowerCase() && target.name === name))) continue;
-      targets.push({ key, name, color: this.color({ folder }, t), folder });
+      const identity = this.folderIdentities.get(folder)?.identity ?? null;
+      if (targets.some((target) => target.folder === folder || (identity && target.identity === identity))) continue;
+      targets.push({ key, name, color: this.color({ folder }, t), folder, identity });
     }
     return targets;
   }
@@ -420,15 +439,17 @@ export default class Todos extends View {
       notify({ title: "Invalid due date", body: error, level: "warning" });
       return;
     }
+    if (!text) {
+      notify({ title: "A to-do needs text", body: "Use Delete to remove the item.", level: "warning" });
+      return;
+    }
     const target = this.lists[e.identity];
     if (!target) return;
     const dueArgs = dueEditArgs(matched, due, Boolean(e.due));
     this.savingEdit = true;
     cx.spawn(async (cx) => {
       try {
-        const result = text
-          ? await this.mutate("edit", [e.id, text], target, cx, dueArgs)
-          : await this.mutate("rm", [e.id], target, cx);
+        const result = await this.mutate("edit", [e.id, text], target, cx, dueArgs);
         if (result) {
           this.editing = null;
           await this.refresh(cx);

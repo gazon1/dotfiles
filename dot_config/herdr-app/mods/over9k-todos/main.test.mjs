@@ -107,6 +107,26 @@ test("saved projects without a folder remain available through #project", async 
   assert.equal(calls[1], "");
 });
 
+test("same project names stay ambiguous unless their Git identities match", async () => {
+  const folder = "/work/new/api";
+  const { mod, notifications } = host({ spaces: () => [{ machine: null, folder, tabs: [] }] });
+  mod.lists = { old: { identity: "old", slug: "api", rawHash: "old-hash", items: [] } };
+  mod.hereFolder = folder;
+  mod.folderIdentities = new Map();
+  mod.folderIdentities.set(folder, { identity: "new", git: true });
+  assert.equal(mod.projectFor("api"), null);
+  mod.input = { set_value() {} };
+  const run = jobs();
+  mod.add("task #api", run.cx);
+  await run.settle();
+  assert.match(notifications[0].title, /not unique/i);
+
+  mod.folderIdentities.set(folder, { identity: "old", git: true });
+  const choices = mod.projectChoices({});
+  assert.equal(choices.filter((choice) => choice.key === "api").length, 1);
+  assert.equal(mod.projectFor("api").identity, "old");
+});
+
 test("a failed add keeps the draft; success clears it", async () => {
   const { mod } = host();
   mod.lists = { current: { identity: "current", slug: "current", folder: "/work/current", rawHash: "hash", items: [] } };
@@ -149,6 +169,21 @@ test("a failed edit keeps the editor open; success closes it", async () => {
   mod.saveEdit(run.cx);
   await run.settle();
   assert.equal(mod.editing, null);
+});
+
+test("an empty edit is an error and never deletes the task", async () => {
+  const { mod, notifications } = host();
+  mod.lists = { current: { identity: "current", slug: "current", folder: "/work/current", rawHash: "hash", items: [] } };
+  mod.editing = { identity: "current", id: "task-id", text: "old", due: null };
+  mod.editInput = { value: () => "" };
+  let calls = 0;
+  mod.mutate = async () => { calls++; return {}; };
+  const run = jobs();
+  mod.saveEdit(run.cx);
+  await run.settle();
+  assert.equal(calls, 0);
+  assert.ok(mod.editing);
+  assert.match(notifications[0].title, /needs text/i);
 });
 
 test("a Markdown refresh replaces the panel's snapshot", async () => {
