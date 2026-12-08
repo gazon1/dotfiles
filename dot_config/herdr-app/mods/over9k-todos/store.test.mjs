@@ -451,6 +451,41 @@ test("an XDG data directory reached through a symlink still locks and writes", a
   assert.ok(await fs.stat(path.join(real, "over9k", "todos", project.file)));
 });
 
+test("an XDG data directory under a symlinked parent still locks and writes", async (t) => {
+  const root = await temp(t), real = path.join(root, "real"), link = path.join(root, "link"), folder = await repo(root, "repo");
+  await fs.mkdir(real, { recursive: true });
+  await fs.symlink(real, link);
+  const xdg = path.join(link, "data");
+  const result = await runCli(["add", "through a symlinked parent", "--project", folder], { xdg });
+  assert.equal(result.code, 0, result.stderr);
+  const project = await resolveProject(folder, path.join(xdg, "over9k", "todos"));
+  assert.equal((await readList(project)).items[0].text, "through a symlinked parent");
+  assert.ok(await fs.stat(path.join(real, "data", "over9k", "todos", project.file)));
+});
+
+test("a flock on another file does not open this one", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root);
+  const project = await resolveProject(folder, path.join(xdg, "over9k", "todos"));
+  await fs.mkdir(project.dataDir, { recursive: true });
+  // The lock of this list exists, so the check finds the file and has to judge
+  // the lock itself: a flock on another file is not a flock on this one.
+  await fs.writeFile(`${project.path}.lock`, "");
+  const other = path.join(root, "other.lock");
+  const result = await new Promise((resolve) => {
+    const child = spawn("flock", ["-F", other, process.execPath, cli, "--locked", "add", "must not land", "--project", folder], {
+      env: { ...process.env, XDG_DATA_HOME: xdg },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (data) => { stdout += data; });
+    child.stderr.on("data", (data) => { stderr += data; });
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+  assert.equal(result.code, 75);
+  assert.match(result.stderr, /process that holds the flock/i);
+  assert.equal((await readList(project)).rawHash, null);
+});
+
 test("listAll rejects a file whose name does not match its stored identity", async (t) => {
   const root = await temp(t), dir = path.join(root, "data", "over9k", "todos");
   const folder = await repo(root), project = await resolveProject(folder, dir);
