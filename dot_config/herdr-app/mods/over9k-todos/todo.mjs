@@ -2,9 +2,13 @@
 // The local Over9k To-do CLI. Invoke this file by its installed absolute path;
 // it does not install a wrapper and does not touch agent configuration.
 import process from "node:process";
+import { spawnSync } from "node:child_process";
+import { promises as fs } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { add, clear, dataDir, edit, listAll, readList, remove, resolveIdentity, resolveProject, tick, TodoError } from "./store.mjs";
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
+const SELF = fileURLToPath(import.meta.url);
 const HELP = `Over9k To-do, local Markdown lists under ${dataDir()}
 
 Usage: todo.mjs [options] <command> [arguments]
@@ -13,10 +17,10 @@ Commands:
   list                 show this project's list
   list --all           show every valid project list
   add <text>           add a to-do (--due "YYYY-MM-DD[ HH:MM]")
-  done <n|text>        mark one done
-  undo <n|text>        mark one open
-  edit <n|text> <text> reword one (--due sets or clears its due date)
-  rm <n|text>          delete one
+  done <id|n|text>     mark one done (id is unambiguous)
+  undo <id|n|text>     mark one open
+  edit <id|n|text> <text> reword one (--due sets or clears its due date)
+  rm <id|n|text>       delete one
   clear                delete every completed to-do
   info                 show the resolved project identity and file
 
@@ -29,7 +33,7 @@ Options:
       --json           machine-readable output
       --                   stop option parsing
 
-To-do data lives outside the project. Mutations take one lock and replace the
+To-do data lives outside the project. Mutations run under flock and replace the
 Markdown file atomically; a concurrent or malformed list fails instead of
 being overwritten.`;
 
@@ -61,6 +65,20 @@ async function project(opts) {
   return opts.identity ? resolveIdentity(opts.identity) : resolveProject(opts.project ?? process.cwd());
 }
 
+function runLocked(target) {
+  const wait = process.env.OVER9K_TODOS_LOCK_WAIT_SECONDS || "5";
+  const child = spawnSync("flock", ["-w", wait, "-E", "75", `${target.path}.lock`, process.execPath, SELF, ...process.argv.slice(2)], {
+    stdio: ["ignore", "inherit", "pipe"],
+    encoding: "utf8",
+    env: { ...process.env, OVER9K_TODOS_LOCK_HELD: "1" },
+  });
+  if (child.error?.code === "ENOENT") throw new TodoError("flock is required for safe To-do writes; it was not found.", 75);
+  if (child.error) throw new TodoError(`Could not start flock: ${child.error.message}`, 75);
+  if (child.stderr) process.stderr.write(child.stderr);
+  if (child.status === 75 && !child.stderr?.trim()) console.error("todo: another to-do write holds the flock lock.");
+  process.exitCode = child.status ?? 75;
+}
+
 function printList(result, json) {
   const shown = { ...result, items: result.items.map((item, index) => ({ number: index + 1, ...item })) };
   if (json) return console.log(JSON.stringify(shown));
@@ -69,7 +87,7 @@ function printList(result, json) {
   for (const item of shown.items) {
     const mark = item.done ? "x" : " ";
     const when = item.doneOn ? ` (done ${item.doneOn})` : item.due ? ` (due ${item.due})` : "";
-    console.log(`${String(item.number).padStart(3)}. [${mark}] ${item.text}${when}`);
+    console.log(`${String(item.number).padStart(3)}. [${mark}] ${item.text}${when}  ${item.id}`);
   }
 }
 
@@ -79,7 +97,7 @@ function printAll(result, json) {
   for (const entry of result.projects) {
     console.log(`\n${entry.slug}  ${entry.identity}`);
     if (!entry.items.length) console.log("  No to-dos.");
-    entry.items.forEach((item, index) => console.log(`  ${String(index + 1).padStart(3)}. [${item.done ? "x" : " "}] ${item.text}${item.doneOn ? ` (done ${item.doneOn})` : item.due ? ` (due ${item.due})` : ""}`));
+    entry.items.forEach((item, index) => console.log(`  ${String(index + 1).padStart(3)}. [${item.done ? "x" : " "}] ${item.text}${item.doneOn ? ` (done ${item.doneOn})` : item.due ? ` (due ${item.due})` : ""}  ${item.id}`));
   }
   for (const entry of result.malformed) console.error(`skipped ${entry.file}: ${entry.error}`);
 }
@@ -100,6 +118,10 @@ async function main() {
   if (command === "info") return printList(await readList(await project(opts)), opts.json);
 
   const target = await project(opts);
+  if (process.env.OVER9K_TODOS_LOCK_HELD !== "1") {
+    await fs.mkdir(target.dataDir, { recursive: true, mode: 0o700 });
+    return runLocked(target);
+  }
   if (command === "add") {
     const text = args.join(" ");
     if (!text) throw new TodoError("Usage: todo.mjs add [--due WHEN] <text>", 2);
@@ -107,19 +129,19 @@ async function main() {
   }
   if (command === "done" || command === "check" || command === "undo" || command === "uncheck") {
     const selector = args.join(" ");
-    if (!selector) throw new TodoError(`Usage: todo.mjs ${command} <n|text>`, 2);
+    if (!selector) throw new TodoError(`Usage: todo.mjs ${command} <id|n|text>`, 2);
     const done = command === "done" || command === "check";
     return printMutation(await tick(target, selector, done, opts.expect), opts.json, `${done ? "Done" : "Open"}: ${selector}`);
   }
   if (command === "edit" || command === "reword") {
     const [selector, ...words] = args;
     const text = words.join(" ");
-    if (!selector || !text) throw new TodoError("Usage: todo.mjs edit <n|text> <new text>", 2);
+    if (!selector || !text) throw new TodoError("Usage: todo.mjs edit <id|n|text> <new text>", 2);
     return printMutation(await edit(target, selector, text, opts.due, opts.expect), opts.json, `Now: ${text}`);
   }
   if (command === "rm" || command === "delete") {
     const selector = args.join(" ");
-    if (!selector) throw new TodoError("Usage: todo.mjs rm <n|text>", 2);
+    if (!selector) throw new TodoError("Usage: todo.mjs rm <id|n|text>", 2);
     return printMutation(await remove(target, selector, opts.expect), opts.json, `Removed: ${selector}`);
   }
   if (command === "clear") return printMutation(await clear(target, opts.expect), opts.json, "Removed completed to-dos.");

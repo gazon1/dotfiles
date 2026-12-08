@@ -31,11 +31,30 @@ async function repo(root, name = "repo") {
 
 function runCli(args, { cwd, xdg, extraEnv = {} } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(cli, args, { cwd, env: { ...process.env, XDG_DATA_HOME: xdg, ...extraEnv } });
+    const env = { ...process.env, XDG_DATA_HOME: xdg, ...extraEnv };
+    delete env.OVER9K_TODOS_LOCK_HELD;
+    const child = spawn(cli, args, { cwd, env });
     let stdout = "", stderr = "";
     child.stdout.on("data", (data) => { stdout += data; });
     child.stderr.on("data", (data) => { stderr += data; });
     child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+async function listed(folder, xdg) {
+  const result = await runCli(["list", "--json", "--project", folder], { xdg });
+  assert.equal(result.code, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+function holdLock(project) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("flock", [`${project.path}.lock`, "sh", "-c", "printf ready; sleep 30"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    child.once("error", reject);
+    child.stdout.once("data", (data) => {
+      if (String(data) === "ready") resolve(child);
+      else reject(new Error(`unexpected lock output: ${data}`));
+    });
   });
 }
 
@@ -59,8 +78,8 @@ test("worktrees share one canonical list outside the project", async (t) => {
   assert.ok(a.path.startsWith(xdg));
   assert.ok(!a.path.startsWith(main));
 
-  await add(a, "from the main checkout");
-  assert.equal((await readList(b)).items[0].text, "from the main checkout");
+  assert.equal((await runCli(["add", "from the main checkout", "--project", main], { xdg })).code, 0);
+  assert.equal((await listed(worktree, xdg)).items[0].text, "from the main checkout");
 });
 
 test("a non-Git folder still has one canonical identity", async (t) => {
@@ -73,29 +92,36 @@ test("a non-Git folder still has one canonical identity", async (t) => {
 });
 
 test("repositories with colliding folder names get different identities and files", async (t) => {
-  const root = await temp(t), dir = path.join(root, "data", "over9k", "todos");
+  const root = await temp(t), xdg = path.join(root, "data"), dir = path.join(xdg, "over9k", "todos");
   const one = await repo(path.join(root, "one"), "same-name");
   const two = await repo(path.join(root, "two"), "same-name");
   const a = await resolveProject(one, dir), b = await resolveProject(two, dir);
   assert.notEqual(a.identity, b.identity);
   assert.notEqual(a.path, b.path);
   assert.equal(a.slug, b.slug);
-  await add(a, "one");
-  await add(b, "two");
+  assert.equal((await runCli(["add", "one", "--project", one], { xdg })).code, 0);
+  assert.equal((await runCli(["add", "two", "--project", two], { xdg })).code, 0);
   assert.deepEqual((await readList(a)).items.map((item) => item.text), ["one"]);
   assert.deepEqual((await readList(b)).items.map((item) => item.text), ["two"]);
 });
 
 test("a stored identity that does not match the project is refused", async (t) => {
-  const root = await temp(t), dir = path.join(root, "data", "over9k", "todos");
+  const root = await temp(t), xdg = path.join(root, "data"), dir = path.join(xdg, "over9k", "todos");
   const folder = await repo(root);
   const project = await resolveProject(folder, dir);
   await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(project.path, serializeList("/some/other/.git", [{ done: false, text: "wrong", due: null, doneOn: null }]));
+  await fs.writeFile(project.path, serializeList("/some/other/.git", [{ id: "12345678", done: false, text: "wrong", due: null, doneOn: null }]));
   const before = await fs.readFile(project.path, "utf8");
   await assert.rejects(() => readList(project), /another project/i);
-  await assert.rejects(() => add(project, "must not be written"), /another project/i);
+  const result = await runCli(["add", "must not be written", "--project", folder], { xdg });
+  assert.equal(result.code, 4);
   assert.equal(await fs.readFile(project.path, "utf8"), before);
+});
+
+test("direct store mutations are refused unless the CLI owns the flock", async (t) => {
+  const root = await temp(t), folder = await repo(root), project = await resolveProject(folder, path.join(root, "data"));
+  await assert.rejects(() => add(project, "not locked"), /flock/i);
+  assert.equal((await readList(project)).rawHash, null);
 });
 
 test("malformed lists are rejected and left untouched", async (t) => {
@@ -133,15 +159,15 @@ test("concurrent adds are serialized and every read is a complete Markdown list"
   assert.deepEqual(readErrors, []);
   const list = await readList(project);
   assert.equal(list.items.length, 20);
+  assert.equal(new Set(list.items.map((item) => item.id)).size, 20);
   assert.deepEqual(new Set(list.items.map((item) => item.text)), new Set(Array.from({ length: 20 }, (_, i) => `task ${i}`)));
-  const names = await fs.readdir(dir);
-  assert.ok(!names.some((name) => name.endsWith(".lock") || name.endsWith(".tmp")));
+  assert.ok(!(await fs.readdir(dir)).some((name) => name.endsWith(".tmp")));
 });
 
 test("concurrent tick, edit and delete operations do not lose or truncate items", async (t) => {
   const root = await temp(t), xdg = path.join(root, "data"), dir = path.join(xdg, "over9k", "todos");
   const folder = await repo(root), project = await resolveProject(folder, dir);
-  for (let i = 0; i < 10; i++) await add(project, `task ${i}`);
+  for (let i = 0; i < 10; i++) assert.equal((await runCli(["add", `task ${i}`, "--project", folder], { xdg })).code, 0);
 
   const ticks = await Promise.all(Array.from({ length: 10 }, (_, i) => runCli(["done", `task ${i}`, "--project", folder], { xdg })));
   assert.deepEqual(ticks.map((result) => result.code), Array(10).fill(0));
@@ -156,24 +182,124 @@ test("concurrent tick, edit and delete operations do not lose or truncate items"
   assert.deepEqual((await readList(project)).items, []);
 });
 
-test("a due date is set by add and removed by edit", async (t) => {
+test("duplicate descriptions use stable ids and repeated completion is idempotent", async (t) => {
   const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root), project = await resolveProject(folder, path.join(xdg, "over9k", "todos"));
-  await add(project, "dated", "2026-12-10 15:00");
-  assert.equal((await readList(project)).items[0].due, "2026-12-10 15:00");
-  const result = await runCli(["edit", "1", "dated", "--due", "", "--project", folder], { xdg });
-  assert.equal(result.code, 0);
-  assert.equal((await readList(project)).items[0].due, null);
+  assert.equal((await runCli(["add", "same task", "--project", folder], { xdg })).code, 0);
+  assert.equal((await runCli(["add", "same task", "--project", folder], { xdg })).code, 0);
+  let items = (await listed(folder, xdg)).items;
+  assert.notEqual(items[0].id, items[1].id);
+  const first = items[0].id;
+  const ambiguous = await runCli(["done", "same task", "--project", folder], { xdg });
+  assert.equal(ambiguous.code, 2);
+  assert.match(ambiguous.stderr, /more than one item; use its id/i);
+
+  assert.equal((await runCli(["done", first, "--project", folder], { xdg })).code, 0);
+  items = (await listed(folder, xdg)).items;
+  assert.equal(items[0].done, true);
+  assert.equal(items[1].done, false);
+  const doneOn = items[0].doneOn;
+
+  assert.equal((await runCli(["done", first, "--project", folder], { xdg })).code, 0);
+  items = (await listed(folder, xdg)).items;
+  assert.equal(items[0].doneOn, doneOn);
+  assert.equal(items[0].id, first);
+
+  assert.equal((await runCli(["edit", first, "first edited", "--project", folder], { xdg })).code, 0);
+  items = (await listed(folder, xdg)).items;
+  assert.equal(items[0].id, first);
+  assert.equal(items[0].text, "first edited");
+  assert.equal(items[1].text, "same task");
+
+  const raw = await fs.readFile(project.path, "utf8");
+  const [header, ...lines] = raw.trimEnd().split("\n");
+  await fs.writeFile(project.path, `${header}\n${lines.reverse().join("\n")}\n`);
+  assert.deepEqual(new Set((await readList(project)).items.map((item) => item.id)), new Set(items.map((item) => item.id)));
+
 });
 
-test("a held lock fails clearly instead of writing unsafely", async (t) => {
+test("two clicks on one snapshot cannot both redirect a completion", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root);
+  assert.equal((await runCli(["add", "same task", "--project", folder], { xdg })).code, 0);
+  assert.equal((await runCli(["add", "same task", "--project", folder], { xdg })).code, 0);
+  const before = await listed(folder, xdg);
+  const id = before.items[1].id;
+  const args = ["done", id, "--expect", before.rawHash, "--project", folder];
+  const results = await Promise.all([runCli(args, { xdg }), runCli(args, { xdg })]);
+  assert.deepEqual(results.map((result) => result.code).sort(), [0, 3]);
+  const after = await listed(folder, xdg);
+  assert.equal(after.items[0].done, false);
+  assert.equal(after.items[1].done, true);
+});
+
+test("legacy lists retain tasks and completion times when migrated by a mutation", async (t) => {
   const root = await temp(t), xdg = path.join(root, "data"), dir = path.join(xdg, "over9k", "todos");
   const folder = await repo(root), project = await resolveProject(folder, dir);
   await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(`${project.path}.lock`, "held\n");
-  const result = await runCli(["add", "must not land", "--project", folder], { xdg, extraEnv: { OVER9K_TODOS_LOCK_TIMEOUT_MS: "40" } });
+  const identity = Buffer.from(project.identity, "utf8").toString("base64url");
+  await fs.writeFile(project.path, `<!-- over9k-todos: v1 ${identity} -->\n- [x] old done <!-- done: 2026-12-01 10:00 -->\n- [ ] old open\n`);
+  const before = await readList(project);
+  assert.equal(before.items.length, 2);
+  assert.match(before.items[0].id, /^legacy-/);
+  assert.equal(before.items[0].doneOn, "2026-12-01 10:00");
+
+  assert.equal((await runCli(["done", before.items[0].id, "--project", folder], { xdg })).code, 0);
+  const migrated = await fs.readFile(project.path, "utf8");
+  assert.match(migrated, /<!-- id: /);
+  assert.match(migrated, /<!-- done: 2026-12-01 10:00 -->/);
+  const after = await readList(project);
+  assert.equal(after.items[0].id, before.items[0].id);
+  assert.equal(after.items[0].doneOn, before.items[0].doneOn);
+});
+
+test("a due date is set by add and removed by edit", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root);
+  assert.equal((await runCli(["add", "dated", "--due", "2026-12-10 15:00", "--project", folder], { xdg })).code, 0);
+  const id = (await listed(folder, xdg)).items[0].id;
+  const result = await runCli(["edit", id, "dated", "--due", "", "--project", folder], { xdg });
+  assert.equal(result.code, 0);
+  assert.equal((await listed(folder, xdg)).items[0].due, null);
+});
+
+test("a held flock blocks writes, and killing its owner releases the lock", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root);
+  const project = await resolveProject(folder, path.join(xdg, "over9k", "todos"));
+  await fs.mkdir(project.dataDir, { recursive: true });
+  const holder = await holdLock(project);
+  t.after(() => { try { process.kill(-holder.pid, "SIGKILL"); } catch {} });
+  const blocked = await runCli(["add", "must not land", "--project", folder], { xdg, extraEnv: { OVER9K_TODOS_LOCK_WAIT_SECONDS: "0.2" } });
+  assert.equal(blocked.code, 75);
+  assert.match(blocked.stderr, /flock|lock/i);
+  const closed = new Promise((resolve) => holder.once("close", resolve));
+  process.kill(-holder.pid, "SIGKILL");
+  await closed;
+  const recovered = await runCli(["add", "after crash", "--project", folder], { xdg });
+  assert.equal(recovered.code, 0, recovered.stderr);
+  assert.equal((await readList(project)).items[0].text, "after crash");
+});
+
+test("a missing flock fails clearly and writes nothing", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root), bin = path.join(root, "bin");
+  await fs.mkdir(bin);
+  await fs.symlink(process.execPath, path.join(bin, "node"));
+  const gitPath = (await git("sh", ["-c", "command -v git"])).stdout.trim();
+  await fs.symlink(gitPath, path.join(bin, "git"));
+  const result = await runCli(["add", "must not land", "--project", folder], { xdg, extraEnv: { PATH: bin } });
   assert.equal(result.code, 75);
-  assert.match(result.stderr, /Another to-do write is in progress/i);
-  assert.equal((await readList(project)).rawHash, null);
+  assert.match(result.stderr, /flock is required/i);
+  assert.equal((await readList(await resolveProject(folder, path.join(xdg, "over9k", "todos")))).rawHash, null);
+});
+
+test("a failed atomic replacement leaves the previous list intact", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root);
+  const project = await resolveProject(folder, path.join(xdg, "over9k", "todos"));
+  assert.equal((await runCli(["add", "before", "--project", folder], { xdg })).code, 0);
+  const before = await fs.readFile(project.path, "utf8");
+  await fs.chmod(project.dataDir, 0o500);
+  const result = await runCli(["add", "cannot write", "--project", folder], { xdg });
+  await fs.chmod(project.dataDir, 0o700);
+  assert.equal(result.code, 74);
+  assert.equal(await fs.readFile(project.path, "utf8"), before);
+  assert.ok(!(await fs.readdir(project.dataDir)).some((name) => name.endsWith(".tmp")));
 });
 
 test("listAll rejects a file whose name does not match its stored identity", async (t) => {
@@ -186,6 +312,7 @@ test("listAll rejects a file whose name does not match its stored identity", asy
   assert.match(all.malformed[0].error, /filename does not match/i);
 });
 
-test("parseList reports the malformed line without discarding the file", () => {
+test("malformed ids and lines are reported without discarding the file", () => {
+  assert.throws(() => parseList("<!-- over9k-todos: v1 eA -->\n- [ ] ok <!-- id: x -->\n"), (error) => error instanceof TodoError && /Malformed to-do id/.test(error.message));
   assert.throws(() => parseList("<!-- over9k-todos: v1 eA -->\n- [ ] ok\nnot markdown\n"), (error) => error instanceof TodoError && error.exitCode === 4);
 });

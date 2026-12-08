@@ -6,11 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { validStorageDate } from "./date.js";
 
 const run = promisify(execFile);
 const HEADER = /^<!-- over9k-todos: v1 ([A-Za-z0-9_-]+) -->$/;
 const ITEM = /^- \[([ x])\] (.*)$/;
-const DATE = /^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?$/;
+const ID = /^[A-Za-z0-9_-]{8,128}$/;
 
 export class TodoError extends Error {
   constructor(message, exitCode = 1) {
@@ -43,45 +44,45 @@ function headerFor(identity) {
   return `<!-- over9k-todos: v1 ${encodeIdentity(identity)} -->`;
 }
 
-function validWhen(value) {
-  if (!DATE.test(value)) return false;
-  const [day, time] = value.split(" ");
-  const [y, m, d] = day.split("-").map(Number);
-  const date = new Date(y, m - 1, d);
-  if (date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) return false;
-  if (!time) return true;
-  const [h, min] = time.split(":").map(Number);
-  return h >= 0 && h < 24 && min >= 0 && min < 60;
-}
-
 export function cleanText(value) {
   const text = String(value ?? "").replace(/\r?\n/g, " ").replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;").trim();
   if (!text) throw new TodoError("A to-do needs text.", 2);
   return text;
 }
 
-function parseItem(line) {
+function legacyId(identity, index, item) {
+  return `legacy-${sha256(`${identity}\0${index}\0${item.text}\0${item.doneOn ?? ""}`).slice(0, 32)}`;
+}
+
+function parseItem(line, identity, index) {
   const match = ITEM.exec(line);
   if (!match) throw new TodoError(`Malformed to-do line: ${line}`, 4);
   let text = match[2];
+  let id = null;
   let doneOn = null;
   let due = null;
-  let found = / <!-- done: ([^>]*) -->$/.exec(text);
-  if (found) {
-    doneOn = found[1];
-    if (!validWhen(doneOn)) throw new TodoError(`Malformed done time: ${doneOn}`, 4);
-    text = text.slice(0, found.index);
-  }
-  found = / <!-- due: ([^>]*) -->$/.exec(text);
-  if (found) {
-    due = found[1];
-    if (!validWhen(due)) throw new TodoError(`Malformed due time: ${due}`, 4);
+  for (let found; (found = / <!-- (id|due|done): ([^>]*) -->$/.exec(text));) {
+    const [, key, value] = found;
+    if (key === "id") {
+      if (id !== null) throw new TodoError("Malformed to-do: duplicate id.", 4);
+      if (!ID.test(value)) throw new TodoError(`Malformed to-do id: ${value}`, 4);
+      id = value;
+    } else if (key === "due") {
+      if (due !== null) throw new TodoError("Malformed to-do: duplicate due time.", 4);
+      if (!validStorageDate(value)) throw new TodoError(`Malformed due time: ${value}`, 4);
+      due = value;
+    } else {
+      if (doneOn !== null) throw new TodoError("Malformed to-do: duplicate done time.", 4);
+      if (!validStorageDate(value)) throw new TodoError(`Malformed done time: ${value}`, 4);
+      doneOn = value;
+    }
     text = text.slice(0, found.index);
   }
   if (text.includes("<!--") || text.includes("-->")) throw new TodoError("Malformed to-do comments.", 4);
   text = text.trim();
   if (!text) throw new TodoError("A to-do has no text.", 4);
-  return { done: match[1] === "x", text, due, doneOn };
+  const item = { done: match[1] === "x", text, due, doneOn };
+  return { id: id ?? legacyId(identity, index, item), ...item };
 }
 
 export function parseList(raw, expectedIdentity = null) {
@@ -94,10 +95,14 @@ export function parseList(raw, expectedIdentity = null) {
     throw new TodoError("The list belongs to another project; refusing to read or write it.", 4);
   }
   const items = [];
-  for (const line of lines.slice(1)) {
+  const ids = new Set();
+  for (const [index, line] of lines.slice(1).entries()) {
     if (!line) continue;
     if (!line.startsWith("- [")) throw new TodoError(`Malformed list line: ${line}`, 4);
-    items.push(parseItem(line));
+    const item = parseItem(line, identity, index);
+    if (ids.has(item.id)) throw new TodoError(`Malformed list: duplicate id ${item.id}.`, 4);
+    ids.add(item.id);
+    items.push(item);
   }
   return { identity, items };
 }
@@ -106,7 +111,7 @@ export function serializeList(identity, items) {
   const lines = [headerFor(identity)];
   for (const item of items) {
     const done = item.done ? "x" : " ";
-    lines.push(`- [${done}] ${item.text}${item.due ? ` <!-- due: ${item.due} -->` : ""}${item.done && item.doneOn ? ` <!-- done: ${item.doneOn} -->` : ""}`);
+    lines.push(`- [${done}] ${item.text} <!-- id: ${item.id} -->${item.due ? ` <!-- due: ${item.due} -->` : ""}${item.done && item.doneOn ? ` <!-- done: ${item.doneOn} -->` : ""}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -145,27 +150,6 @@ export async function resolveProject(folder = process.cwd(), dir = dataDir()) {
 export async function resolveIdentity(identity, dir = dataDir()) {
   const canonicalIdentity = await canonical(identity);
   return { identity: canonicalIdentity, slug: slugForIdentity(canonicalIdentity), file: filenameForIdentity(canonicalIdentity), path: path.join(dir, filenameForIdentity(canonicalIdentity)), dataDir: dir };
-}
-
-async function acquire(file, timeout = Number(process.env.OVER9K_TODOS_LOCK_TIMEOUT_MS) || 5000) {
-  const lock = `${file}.lock`;
-  const started = Date.now();
-  for (;;) {
-    try {
-      const handle = await fs.open(lock, "wx", 0o600);
-      await handle.writeFile(JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
-      return { lock, handle };
-    } catch (error) {
-      if (error.code !== "EEXIST") throw new TodoError(`Could not lock the list: ${error.message}`, 75);
-      if (Date.now() - started >= timeout) throw new TodoError(`Another to-do write is in progress (lock: ${lock}).`, 75);
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  }
-}
-
-async function release(lock, handle) {
-  try { await handle.close(); } catch {}
-  try { await fs.rm(lock, { force: true }); } catch {}
 }
 
 async function atomicWrite(file, text) {
@@ -232,45 +216,45 @@ export async function listAll(dir = dataDir()) {
 }
 
 export async function mutate(project, change, expected) {
+  if (process.env.OVER9K_TODOS_LOCK_HELD !== "1") throw new TodoError("A task mutation must run through todo.mjs while it holds the flock lock.", 75);
   await fs.mkdir(project.dataDir, { recursive: true, mode: 0o700 });
-  const { lock, handle } = await acquire(project.path);
-  try {
-    const raw = await readRaw(project.path);
-    const before = raw === null ? null : sha256(raw);
-    if (expected !== undefined && before !== expected) {
-      throw new TodoError("The list changed since it was read; refresh and try again.", 3);
-    }
-    const parsed = raw === null ? { identity: project.identity, items: [] } : parseList(raw, project.identity);
-    const items = change(parsed.items.map((item) => ({ ...item })));
-    const text = serializeList(project.identity, items);
-    await atomicWrite(project.path, text);
-    return { ...project, raw: text, rawHash: sha256(text), items };
-  } finally {
-    await release(lock, handle);
+  const raw = await readRaw(project.path);
+  const before = raw === null ? null : sha256(raw);
+  if (expected !== undefined && before !== expected) {
+    throw new TodoError("The list changed since it was read; refresh and try again.", 3);
   }
+  const parsed = raw === null ? { identity: project.identity, items: [] } : parseList(raw, project.identity);
+  const items = change(parsed.items.map((item) => ({ ...item })));
+  const text = serializeList(project.identity, items);
+  await atomicWrite(project.path, text);
+  return { ...project, raw: text, rawHash: sha256(text), items };
 }
 
 export function itemAt(items, selector) {
+  const id = items.findIndex((item) => item.id === selector);
+  if (id >= 0) return id;
   if (/^\d+$/.test(selector)) {
     const index = Number(selector) - 1;
     if (index >= 0 && index < items.length) return index;
     throw new TodoError(`No item ${selector}.`, 2);
   }
-  const index = items.findIndex((item) => item.text === selector);
-  if (index >= 0) return index;
+  const matching = items.map((item, index) => (item.text === selector ? index : -1)).filter((index) => index >= 0);
+  if (matching.length === 1) return matching[0];
+  if (matching.length > 1) throw new TodoError("That text belongs to more than one item; use its id.", 2);
   throw new TodoError(`No item with that exact text: ${selector}`, 2);
 }
 
 export async function add(project, text, due = null, expected) {
   const value = cleanText(text);
   const when = due === "" ? null : due;
-  if (when !== null && !validWhen(when)) throw new TodoError(`Malformed due time: ${when}`, 2);
-  return mutate(project, (items) => [...items, { done: false, text: value, due: when, doneOn: null }], expected);
+  if (when !== null && !validStorageDate(when)) throw new TodoError(`Malformed due time: ${when}`, 2);
+  return mutate(project, (items) => [...items, { id: randomUUID(), done: false, text: value, due: when, doneOn: null }], expected);
 }
 
 export async function tick(project, selector, done, expected) {
   return mutate(project, (items) => {
     const index = itemAt(items, selector);
+    if (done === items[index].done) return items;
     items[index] = { ...items[index], done, doneOn: done ? stamp() : null };
     return items;
   }, expected);
@@ -279,7 +263,7 @@ export async function tick(project, selector, done, expected) {
 export async function edit(project, selector, text, due, expected) {
   const value = cleanText(text);
   const when = due === "" ? null : due;
-  if (when !== undefined && when !== null && !validWhen(when)) throw new TodoError(`Malformed due time: ${when}`, 2);
+  if (when !== undefined && when !== null && !validStorageDate(when)) throw new TodoError(`Malformed due time: ${when}`, 2);
   return mutate(project, (items) => {
     const index = itemAt(items, selector);
     items[index] = { ...items[index], text: value, due: due === undefined ? items[index].due : when };
