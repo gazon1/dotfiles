@@ -411,7 +411,7 @@ test("listAll rejects a file whose name does not match its stored identity", asy
 });
 
 test("malformed ids and lines are reported without discarding the file", () => {
-  const identity = `git:${Buffer.from("/tmp/project/.git", "utf8").toString("base64url")}:1:1`;
+  const identity = `git:${Buffer.from("/tmp/project/.git", "utf8").toString("base64url")}:1:1:1`;
   const header = `<!-- over9k-todos: v1 ${Buffer.from(identity, "utf8").toString("base64url")} -->`;
   assert.throws(() => parseList(`${header}\n- [ ] ok <!-- id: x -->\n`), (error) => error instanceof TodoError && /Malformed to-do id/.test(error.message));
   assert.throws(() => parseList(`${header}\n- [ ] ok\nnot markdown\n`), (error) => error instanceof TodoError && error.exitCode === 4);

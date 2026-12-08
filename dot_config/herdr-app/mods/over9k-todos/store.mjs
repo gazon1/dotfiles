@@ -12,7 +12,7 @@ const run = promisify(execFile);
 const HEADER = /^<!-- over9k-todos: v1 ([A-Za-z0-9_-]+) -->$/;
 const ITEM = /^- \[([ x])\] (.*)$/;
 const ID = /^[A-Za-z0-9_-]{8,128}$/;
-const PROJECT = /^(git|dir):([A-Za-z0-9_-]+):(\d+):(\d+)$/;
+const PROJECT = /^(git|dir):([A-Za-z0-9_-]+):(\d+):(\d+):(\d+)$/;
 
 export class TodoError extends Error {
   constructor(message, exitCode = 1) {
@@ -28,11 +28,11 @@ export const decodeIdentity = (encoded) => Buffer.from(encoded, "base64url").toS
 
 function projectLocation(identity) {
   const match = PROJECT.exec(identity);
-  return match ? { kind: match[1], path: decodeIdentity(match[2]), dev: BigInt(match[3]), ino: BigInt(match[4]) } : null;
+  return match ? { kind: match[1], path: decodeIdentity(match[2]), dev: BigInt(match[3]), ino: BigInt(match[4]), birthtime: BigInt(match[5]) } : null;
 }
 
 function projectIdentity(kind, location, stats) {
-  return `${kind}:${encodeIdentity(location)}:${stats.dev}:${stats.ino}`;
+  return `${kind}:${encodeIdentity(location)}:${stats.dev}:${stats.ino}:${stats.birthtimeNs}`;
 }
 
 export function dataDir(env = process.env) {
@@ -166,7 +166,7 @@ async function liveIdentity(identity) {
   let stats;
   try { stats = await fs.stat(location.path, { bigint: true }); }
   catch { throw new TodoError("The project identity is stale: its filesystem object is gone.", 4); }
-  if (stats.dev !== location.dev || stats.ino !== location.ino) throw new TodoError("The project identity is stale: the filesystem object changed.", 4);
+  if (stats.dev !== location.dev || stats.ino !== location.ino || stats.birthtimeNs !== location.birthtime) throw new TodoError("The project identity is stale: the filesystem object changed.", 4);
   return location;
 }
 
