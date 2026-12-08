@@ -279,6 +279,7 @@ export async function listAll(dir = dataDir()) {
 
 export async function mutate(project, change, expected) {
   await assertLocked(project.path);
+  await liveIdentity(project.identity);
   await fs.mkdir(project.dataDir, { recursive: true, mode: 0o700 });
   const raw = await readRaw(project.path);
   const before = raw === null ? null : sha256(raw);

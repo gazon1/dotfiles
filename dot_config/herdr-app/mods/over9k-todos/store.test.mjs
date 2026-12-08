@@ -117,6 +117,27 @@ test("replacing a checkout at the same path creates a new identity and cannot re
   assert.match(await fs.readFile(first.path, "utf8"), /old task/);
 });
 
+test("a checkout replaced while a writer waits for the lock is rejected", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), dir = path.join(xdg, "over9k", "todos"), app = await repo(root, "app");
+  const project = await resolveProject(app, dir);
+  assert.equal((await runCli(["add", "old task", "--project", app], { xdg })).code, 0);
+  const oldRaw = await fs.readFile(project.path, "utf8");
+  await fs.mkdir(project.dataDir, { recursive: true });
+  const holder = await holdLock(project);
+  t.after(() => { try { process.kill(-holder.pid, "SIGKILL"); } catch {} });
+  const writer = runCli(["add", "must not land", "--identity", project.identity], { xdg, extraEnv: { OVER9K_TODOS_LOCK_WAIT_SECONDS: "5" } });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await fs.rm(app, { recursive: true, force: true });
+  await repo(root, "app");
+  const closed = new Promise((resolve) => holder.once("close", resolve));
+  process.kill(-holder.pid, "SIGKILL");
+  await closed;
+  const result = await writer;
+  assert.equal(result.code, 4);
+  assert.match(result.stderr, /stale/i);
+  assert.equal(await fs.readFile(project.path, "utf8"), oldRaw);
+});
+
 test("a non-Git folder still has one canonical identity", async (t) => {
   const root = await temp(t), folder = path.join(root, "plain");
   await fs.mkdir(folder);
