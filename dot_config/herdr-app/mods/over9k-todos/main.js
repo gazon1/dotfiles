@@ -563,7 +563,7 @@ export default class Todos extends View {
           .children(running.map((agent) => option(`send-${agent.address}`, () => this.sendTo(agent, xs), [
             icon(agent.program, 13),
             div().flex_1().min_w(0).truncate().child(agentName(agent)),
-            div().size(6).flex_none().rounded(3).bg(t[r.status] ?? t.idle),
+            div().size(6).flex_none().rounded(3).bg(t[agent.status] ?? t.idle),
           ]))))
         .when(known.length > 0, (el) => el.child(label("New conversation"))
           .children(known.map((agent) => option(`new-${agent.key}`, () => this.startAgent(agent, xs), [
