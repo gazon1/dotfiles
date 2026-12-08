@@ -84,6 +84,7 @@ test("worktrees share one canonical list outside the project", async (t) => {
   const b = await resolveProject(worktree, path.join(xdg, "over9k", "todos"));
   assert.equal(a.identity, b.identity);
   assert.equal(a.path, b.path);
+  assert.equal(a.slug, "project");
   assert.ok(a.path.startsWith(xdg));
   assert.ok(!a.path.startsWith(main));
 
@@ -124,6 +125,24 @@ test("a non-Git folder still has one canonical identity", async (t) => {
   assert.match(a.identity, /^dir:/);
   assert.equal(a.identityPath, folder);
   assert.equal(a.path, b.path);
+});
+
+test("a non-Git identity becomes stale when the same directory is initialized as Git", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), dir = path.join(xdg, "over9k", "todos"), folder = path.join(root, "plain");
+  await fs.mkdir(folder);
+  const before = await resolveProject(folder, dir);
+  assert.equal((await runCli(["add", "old plain task", "--project", folder], { xdg })).code, 0);
+  const oldRaw = await fs.readFile(before.path, "utf8");
+  await git("git", ["init", "-q"], { cwd: folder });
+  const after = await resolveProject(folder, dir);
+  assert.notEqual(after.identity, before.identity);
+  await assert.rejects(() => resolveIdentity(before.identity, dir), /stale|became a Git/i);
+  const all = await listAll(dir);
+  assert.ok(!all.projects.some((project) => project.identity === before.identity));
+  assert.equal(await fs.readFile(before.path, "utf8"), oldRaw);
+  const mutation = await runCli(["add", "must not land", "--identity", before.identity], { xdg });
+  assert.equal(mutation.code, 4);
+  assert.equal(await fs.readFile(before.path, "utf8"), oldRaw);
 });
 
 test("repositories with colliding folder names get different identities and files", async (t) => {

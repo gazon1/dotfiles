@@ -41,8 +41,9 @@ export function dataDir(env = process.env) {
 }
 
 export function slugForIdentity(identity) {
-  let base = path.basename(projectLocation(identity)?.path ?? identity);
-  if (base === ".git") base = path.basename(path.dirname(identity));
+  const location = projectLocation(identity)?.path ?? identity;
+  let base = path.basename(location);
+  if (base === ".git") base = path.basename(path.dirname(location));
   return base.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "project";
 }
 
@@ -167,6 +168,23 @@ async function liveIdentity(identity) {
   try { stats = await fs.stat(location.path, { bigint: true }); }
   catch { throw new TodoError("The project identity is stale: its filesystem object is gone.", 4); }
   if (stats.dev !== location.dev || stats.ino !== location.ino || stats.birthtimeNs !== location.birthtime) throw new TodoError("The project identity is stale: the filesystem object changed.", 4);
+  if (location.kind === "git") {
+    let common;
+    try {
+      const result = await run("git", ["-C", location.path, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+      common = await canonical(result.stdout.trim());
+    } catch { throw new TodoError("The project identity is stale: its Git common directory is no longer valid.", 4); }
+    if (common !== location.path) throw new TodoError("The project identity is stale: it no longer names the same Git common directory.", 4);
+  } else {
+    try {
+      await run("git", ["-C", location.path, "rev-parse", "--is-inside-work-tree"]);
+      throw new TodoError("The project identity is stale: a non-Git project became a Git working tree.", 4);
+    } catch (error) {
+      if (error instanceof TodoError) throw error;
+      if (error?.code === "ENOENT") throw new TodoError("Git is required to verify a non-Git project identity.", 74);
+      if (!/not a git repository/i.test(String(error?.stderr || error?.message || ""))) throw new TodoError("The project identity could not be verified as non-Git.", 4);
+    }
+  }
   return location;
 }
 
