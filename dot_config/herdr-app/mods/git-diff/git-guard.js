@@ -22,6 +22,48 @@ for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISEC
 done`;
 const UNDER_WAY = { "rebase-merge": "Rebase", "rebase-apply": "Rebase", MERGE_HEAD: "Merge", CHERRY_PICK_HEAD: "Cherry-pick", REVERT_HEAD: "Revert", BISECT_LOG: "Bisect" };
 
+// Verify identity and (optionally) operation state, then exec the mutation in the same shell
+// process on the selected target. All values are argv (never interpolated into shell source).
+// This removes the JS-level TOCTOU between a separate guard() probe and a separate write exec().
+// Residual window (not adversarially atomic): a filesystem/git-level race remains inside this
+// one script/process after verification and before/during the mutation exec (no JS round-trip).
+const GUARDED = `
+export LC_ALL=C
+unset CDPATH
+expect_root=$1; expect_dir=$2; expect_common=$3; expect_dir_id=$4; expect_common_id=$5; check_op=$6
+shift 6
+top=$(git -C "$expect_root" rev-parse --show-toplevel) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
+cd -P "$expect_root" 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
+dir=$(git rev-parse --absolute-git-dir) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
+common=$(git rev-parse --git-common-dir) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
+common=$(cd -P "$common" 2>/dev/null && pwd -P) || { echo "This is no longer the same Git checkout" >&2; exit 90; }
+dir_id=$(stat -c '%d:%i' -- "$dir" 2>/dev/null || stat -f '%d:%i' -- "$dir" 2>/dev/null || echo '')
+common_id=$(stat -c '%d:%i' -- "$common" 2>/dev/null || stat -f '%d:%i' -- "$common" 2>/dev/null || echo '')
+if [ "$top" != "$expect_root" ] || [ "$dir" != "$expect_dir" ] || [ "$common" != "$expect_common" ]; then
+  echo "This is no longer the same Git checkout" >&2; exit 90
+fi
+if [ -z "$dir_id" ] || [ -z "$common_id" ] || [ -z "$expect_dir_id" ] || [ -z "$expect_common_id" ]; then
+  echo "This is no longer the same Git checkout" >&2; exit 90
+fi
+if [ "$dir_id" != "$expect_dir_id" ] || [ "$common_id" != "$expect_common_id" ]; then
+  echo "This is no longer the same Git checkout" >&2; exit 90
+fi
+if [ "$check_op" = "1" ]; then
+  for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
+    if [ -e "$dir/$f" ]; then
+      case "$f" in
+        rebase-merge|rebase-apply) echo "Rebase in progress: finish or abort it in a terminal first" >&2 ;;
+        MERGE_HEAD) echo "Merge in progress: finish or abort it in a terminal first" >&2 ;;
+        CHERRY_PICK_HEAD) echo "Cherry-pick in progress: finish or abort it in a terminal first" >&2 ;;
+        REVERT_HEAD) echo "Revert in progress: finish or abort it in a terminal first" >&2 ;;
+        BISECT_LOG) echo "Bisect in progress: finish or abort it in a terminal first" >&2 ;;
+      esac
+      exit 91
+    fi
+  done
+fi
+exec "$@"`;
+
 export async function probe(cwd, on) {
   if (!cwd) return null;
   const r = await exec("sh", ["-c", PROBE, "git-probe", cwd], { on });
@@ -64,4 +106,14 @@ export async function guard(root, on, git, expect, checkOperation = true) {
     if (found !== sha) return `${name} is not what it was a moment ago: nothing was done`;
   }
   return null;
+}
+
+// Run a mutation on the selected target only after identity (and optionally op-state) is verified
+// inside the same sh exec. The command runs in the verified checkout cwd on that same target.
+export async function guarded(root, on, expect, checkOperation, command, args, opts = {}) {
+  const id = expect?.identity;
+  if (!id || id.root !== root || (id.on ?? null) !== (on ?? null) || !id.dir || !id.common || !id.dirId || !id.commonId) {
+    return { code: 90, stdout: "", stderr: "This is no longer the same Git checkout" };
+  }
+  return await exec("sh", ["-c", GUARDED, "git-guarded", id.root, id.dir, id.common, id.dirId, id.commonId, checkOperation ? "1" : "0", command, ...args], { on, ...opts });
 }

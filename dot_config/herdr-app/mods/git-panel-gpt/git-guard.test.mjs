@@ -254,8 +254,8 @@ test("a same-path same-SHA replacement is rejected by perform() and leaves refs/
   const headBefore = gitRun(root, env, ["rev-parse", "HEAD"]);
 
   const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
-  const { guard, probe } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe"]);
-  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe }, ["perform"]);
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
 
   // Stale request targets the original checkout identity (dir/common/dirId/commonId differ now).
   const result = await perform({
@@ -272,4 +272,200 @@ test("a same-path same-SHA replacement is rejected by perform() and leaves refs/
   assert.equal(gitRun(root, env, ["status", "--porcelain=v2", "-z"]), statusBefore);
   assert.equal(gitRun(root, env, ["ls-files", "--stage"]), indexBefore);
   assert.equal(readFileSync(join(root, "f.txt"), "utf8"), "one\n");
+});
+
+
+
+test("replacement after guard() passes but before guarded() mutation is blocked (no JS-level TOCTOU leak)", async (t) => {
+  const { root, env, exec, head, identity } = await fixture(t);
+  // Prepare a same-path replacement repo (same branch+same SHA) swapped in after guard()'s probe
+  // succeeds but before the actual mutation command runs. The mutation must NOT land in replacement.
+  const bare = realpathSync(mkdtempSync(join(tmpdir(), "git-panel-bare-")));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  gitRun(bare, env, ["clone", "--bare", root, bare]);
+
+  const replacement = realpathSync(mkdtempSync(join(tmpdir(), "git-panel-repl-")));
+  t.after(() => rmSync(replacement, { recursive: true, force: true }));
+  gitRun(replacement, env, ["init", "-b", "main"]);
+  gitRun(replacement, env, ["remote", "add", "origin", bare]);
+  gitRun(replacement, env, ["fetch", "origin"]);
+  gitRun(replacement, env, ["reset", "--hard", head]);
+  gitRun(replacement, env, ["branch", "-M", "main"]);
+  assert.equal(gitRun(replacement, env, ["rev-parse", "HEAD"]), head);
+
+  const tagName = "toctou-probe-tag";
+  const expect = { branch: "main", refs: [["HEAD", head]], identity };
+  const { cpSync } = await import("node:fs");
+
+  let probeCount = 0;
+  let swapped = false;
+  const racingExec = (command, args, opts) => {
+    const isProbe = command === "sh" && Array.isArray(args) && args[0] === "-c" && String(args[1]).includes("rev-parse --show-toplevel");
+    if (isProbe) {
+      probeCount += 1;
+      const r = exec(command, args, opts);
+      // Swap AFTER guard()'s probe returns (guard saw original identity) but before guarded() mutation exec.
+      // guarded() performs its own identity check inside the same shell exec as the mutation, so it must reject.
+      if (probeCount === 1 && !swapped) {
+        rmSync(root, { recursive: true, force: true });
+        cpSync(replacement, root, { recursive: true });
+        swapped = true;
+      }
+      return r;
+    }
+    return exec(command, args, opts);
+  };
+
+  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec: racingExec }, ["guard", "probe", "guarded"]);
+  const { perform } = functionsFrom(source("ops"), { exec: racingExec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+
+  const result = await perform({ op: "tag", root, on: null, name: tagName, at: head, expect });
+
+  assert.equal(swapped, true, "test setup must swap after guard probe");
+  assert.equal(gitRun(root, env, ["rev-parse", "HEAD"]), head);
+  const tagInReplacement = gitRun(root, env, ["tag", "-l", tagName]);
+  // The mutation must not land in the replacement checkout.
+  assert.equal(tagInReplacement, "", "guarded() mutation must not run in replacement checkout");
+  assert.match(result.error ?? "", /no longer the same Git checkout|could not|failed|not/i);
+});
+
+test("remote probe failure refuses mutation and never falls back to local execution", async () => {
+  const on = "ssh://remote-host";
+  const calls = [];
+  const exec = async (command, args, opts = {}) => {
+    calls.push({ command, args: [...args], on: opts.on ?? null, cwd: opts.cwd ?? null });
+    // Simulate remote probe failure (e.g. unreachable / permission / transient).
+    if (command === "sh" && Array.isArray(args) && String(args[1]).includes("rev-parse --show-toplevel")) {
+      return { code: 255, stdout: "", stderr: "ssh: connect to host remote-host: Connection refused" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+
+  const identity = { root: "/remote/repo", dir: "/remote/repo/.git", common: "/remote/repo/.git", dirId: "10:20", commonId: "10:30", on };
+  const result = await perform({
+    op: "tag",
+    root: "/remote/repo",
+    on,
+    name: "v1",
+    at: "deadbeef",
+    expect: { branch: "main", refs: [["HEAD", "deadbeef"]], identity },
+  });
+
+  assert.match(result.error ?? "", /no longer the same Git checkout/);
+  // Probe was attempted on the selected remote target.
+  const probeCalls = calls.filter((c) => c.command === "sh" && c.args.some((a) => String(a).includes("rev-parse --show-toplevel")));
+  assert.ok(probeCalls.length >= 1, "remote probe must be attempted");
+  for (const c of probeCalls) assert.equal(c.on, on, "probe must use the selected remote target");
+  // No mutation command should have been attempted.
+  assert.equal(calls.some((c) => c.command === "git" && c.args.includes("tag")), false, "mutation must not run after remote probe failure");
+  assert.equal(calls.some((c) => c.command === "env"), false, "no network mutation must run after remote probe failure");
+  assert.equal(calls.some((c) => c.command === "sh" && c.args.some((a) => String(a).includes('exec "$@"'))), false, "guarded mutation exec must not run after remote probe failure");
+  // Every call must preserve the selected remote target; no local fallback (on null/undefined).
+  assert.ok(calls.length > 0, "probe should have been attempted");
+  for (const c of calls) {
+    assert.equal(c.on, on, `call leaked off remote target / local fallback: ${JSON.stringify(c)}`);
+    assert.notEqual(c.on, null, "must not fall back to local");
+  }
+});
+
+test("remote mutation uses same execution target for probe and guarded mutation; saved/current on mismatch blocks write", async () => {
+  const on = "ssh://remote-host";
+  const calls = [];
+  const exec = async (command, args, opts = {}) => {
+    calls.push({ command, args: [...args], on: opts.on ?? null, cwd: opts.cwd ?? null });
+    // Probe succeeds on remote target with matching identity.
+    if (command === "sh" && Array.isArray(args) && String(args[1]).includes("rev-parse --show-toplevel")) {
+      return { code: 0, stdout: ["/remote/repo", "/remote/repo/.git", "/remote/repo/.git", "10:20", "10:30", ""].join("\n"), stderr: "" };
+    }
+    // Guarded mutation script runs on remote target and succeeds.
+    if (command === "sh" && Array.isArray(args) && String(args[1]).includes('exec "$@"')) {
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    // ref reads for guard() happen on the same target.
+    if (command === "git") {
+      if (args.includes("symbolic-ref")) return { code: 0, stdout: "refs/heads/main\n", stderr: "" };
+      if (args.includes("rev-parse")) return { code: 0, stdout: "deadbeef\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+
+  const identity = { root: "/remote/repo", dir: "/remote/repo/.git", common: "/remote/repo/.git", dirId: "10:20", commonId: "10:30", on };
+  const result = await perform({
+    op: "tag",
+    root: "/remote/repo",
+    on,
+    name: "v1",
+    at: "deadbeef",
+    expect: { branch: "main", refs: [["HEAD", "deadbeef"]], identity },
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal("note" in result, false);
+  const probeCalls = calls.filter((c) => c.command === "sh" && c.args.some((a) => String(a).includes("rev-parse --show-toplevel")));
+  const guardedCalls = calls.filter((c) => c.command === "sh" && c.args.some((a) => String(a).includes('exec "$@"')));
+  assert.ok(probeCalls.length >= 1, "probe must run");
+  assert.ok(guardedCalls.length >= 1, "guarded mutation must run");
+  for (const c of [...probeCalls, ...guardedCalls]) assert.equal(c.on, on, "probe/mutation must use the same remote target");
+  // Every call in the operation uses the same execution target; no local fallback.
+  for (const c of calls) {
+    assert.equal(c.on, on, `call used wrong execution target: ${JSON.stringify(c)}`);
+  }
+
+  // Saved/current on mismatch blocks write (request targets remote-a, identity saved for remote-b).
+  const mismatchCalls = [];
+  const execMismatch = async (command, args, opts = {}) => {
+    mismatchCalls.push({ command, args: [...args], on: opts.on ?? null });
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const { guard: guard2, probe: probe2, guarded: guarded2 } = functionsFrom(source("git-guard"), { exec: execMismatch }, ["guard", "probe", "guarded"]);
+  const { perform: perform2 } = functionsFrom(source("ops"), { exec: execMismatch, READ, parseStatus, guard: guard2, probe: probe2, guarded: guarded2 }, ["perform"]);
+  const mismatch = await perform2({
+    op: "tag",
+    root: "/remote/repo",
+    on: "ssh://remote-a",
+    name: "v1",
+    at: "deadbeef",
+    expect: { branch: "main", refs: [["HEAD", "deadbeef"]], identity: { ...identity, on: "ssh://remote-b" } },
+  });
+  assert.match(mismatch.error ?? "", /no longer the same Git checkout/);
+  assert.equal(mismatchCalls.some((c) => c.command === "git" && c.args.includes("tag")), false, "mutation must not run on mismatched target");
+  assert.equal(mismatchCalls.some((c) => c.command === "sh" && c.args.some((a) => String(a).includes('exec "$@"'))), false, "guarded mutation must not run on mismatched target");
+});
+
+test("remote identity mismatch is rejected and no mutation runs on the wrong target", async () => {
+  const on = "ssh://remote-host";
+  const calls = [];
+  const exec = async (command, args, opts = {}) => {
+    calls.push({ command, args: [...args], on: opts.on ?? null, cwd: opts.cwd ?? null });
+    // Probe returns a DIFFERENT checkout identity on the remote target.
+    if (command === "sh" && Array.isArray(args) && String(args[1]).includes("rev-parse --show-toplevel")) {
+      return { code: 0, stdout: ["/remote/repo", "/remote/repo/.git", "/remote/repo/.git", "99:99", "99:88", ""].join("\n"), stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+
+  const identity = { root: "/remote/repo", dir: "/remote/repo/.git", common: "/remote/repo/.git", dirId: "10:20", commonId: "10:30", on };
+  const result = await perform({
+    op: "tag",
+    root: "/remote/repo",
+    on,
+    name: "v1",
+    at: "deadbeef",
+    expect: { branch: "main", refs: [["HEAD", "deadbeef"]], identity },
+  });
+
+  assert.match(result.error ?? "", /no longer the same Git checkout/);
+  assert.equal(calls.some((c) => c.command === "git" && c.args.includes("tag")), false);
+  for (const c of calls) assert.equal(c.on, on);
 });

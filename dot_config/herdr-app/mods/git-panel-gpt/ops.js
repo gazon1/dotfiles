@@ -34,8 +34,8 @@
 
 import { exec, shared, setShared, home } from "herdr";
 import { READ, parseStatus } from "./git.js";
-import { guard, probe } from "./git-guard.js";
-export { probe };
+import { guard, guarded, probe } from "./git-guard.js";
+export { probe, guarded };
 
 const KEY = "git-panel-gpt.request";
 // A request older than this was left by a window that closed before taking it.
@@ -141,49 +141,53 @@ function discardCollision(deleted, entries, ignoreCase) {
 export async function perform(r) {
   const at = { cwd: r.root, on: r.on };
   const git = (args) => exec("git", [...READ, ...args], at);
-  // A path is that file and no other: without this git reads `*`, `[` and a first `:` in a
-  // name as a pattern, and "x*" would be every file that starts with x.
-  const write = (args) => exec("git", ["--literal-pathspecs", ...args], { ...at, timeout: LONG });
+  // Mutations run as one guarded exec on the selected target: identity/op-state are verified
+  // and the command is executed inside the same shell process (argv only, no shell interpolation).
+  // This closes the JS-level TOCTOU between a separate guard() probe and a separate write exec().
+  // Residual window is limited to filesystem/git races inside that one script/process.
+  const gwrite = (args, opts = {}) => guarded(r.root, r.on, r.expect, !HARMLESS.has(r.op), "git", ["--literal-pathspecs", ...args], { timeout: LONG, ...opts });
   // Whole-worktree stashes have no path arguments. With --literal-pathspecs, Git can
   // save untracked files but leave them in the worktree when it cleans up.
-  const stash = (args) => exec("git", ["stash", "push", ...args], { ...at, timeout: LONG });
+  const gstash = (args, opts = {}) => guarded(r.root, r.on, r.expect, !HARMLESS.has(r.op), "git", ["stash", "push", ...args], { timeout: LONG, ...opts });
   // A prompt for a password would wait for ever: nobody is there to answer it.
-  const net = (args) => exec("env", ["GIT_TERMINAL_PROMPT=0", "git", ...args], { ...at, timeout: LONG });
+  const gnet = (args, opts = {}) => guarded(r.root, r.on, r.expect, !HARMLESS.has(r.op), "env", ["GIT_TERMINAL_PROMPT=0", "git", ...args], { timeout: LONG, ...opts });
+  // Read-only helper (no mutation). Used only for pre-checks / informational reads.
+  const gread = (args) => exec("git", ["--literal-pathspecs", ...args], { ...at, timeout: LONG });
   const done = (result, fallback, note) => (result.code === 0 ? (note ? { note } : {}) : { error: complaint(result, fallback) });
   try {
     const why = await refused(r, git);
     if (why) return { error: why };
     switch (r.op) {
-      case "fetch": return done(await net(["fetch", "--all", "--prune"]), "The fetch failed");
-      case "pull": return done(await net(["pull", "--ff-only"]), "The pull failed");
-      case "push": return done(await net(["push", ...(r.track ? ["--set-upstream"] : []), r.remote, `refs/heads/${r.branch}:refs/heads/${r.remoteBranch ?? r.branch}`]), "The push failed");
-      case "forward": return done(await net(["fetch", r.remote, `refs/heads/${r.remoteBranch}:refs/heads/${r.branch}`]), "It could not be fast-forwarded");
-      case "switch": return done(await write(["switch", "--", r.branch]), "The branch could not be switched to");
-      case "track": return done(await write(["switch", "--track", "--", r.name]), "The branch could not be switched to");
-      case "branch": return done(await write(r.go ? ["switch", "-c", r.name, r.at] : ["branch", "--", r.name, r.at]), "The branch could not be made");
+      case "fetch": return done(await gnet(["fetch", "--all", "--prune"]), "The fetch failed");
+      case "pull": return done(await gnet(["pull", "--ff-only"]), "The pull failed");
+      case "push": return done(await gnet(["push", ...(r.track ? ["--set-upstream"] : []), r.remote, `refs/heads/${r.branch}:refs/heads/${r.remoteBranch ?? r.branch}`]), "The push failed");
+      case "forward": return done(await gnet(["fetch", r.remote, `refs/heads/${r.remoteBranch}:refs/heads/${r.branch}`]), "It could not be fast-forwarded");
+      case "switch": return done(await gwrite(["switch", "--", r.branch]), "The branch could not be switched to");
+      case "track": return done(await gwrite(["switch", "--track", "--", r.name]), "The branch could not be switched to");
+      case "branch": return done(await gwrite(r.go ? ["switch", "-c", r.name, r.at] : ["branch", "--", r.name, r.at]), "The branch could not be made");
       case "branch-delete": {
-        const result = await write(["branch", "-d", "--", r.name]);
+        const result = await gwrite(["branch", "-d", "--", r.name]);
         if (result.code !== 0 && result.stderr.includes("not fully merged")) {
           return { error: `“${r.name}” has commits that are in no other branch. To delete it anyway: git branch -D ${r.name}` };
         }
         return done(result, "The branch could not be deleted");
       }
-      case "tag": return done(await write(["tag", "--", r.name, r.at]), "The tag could not be made");
-      case "tag-delete": return done(await write(["tag", "-d", "--", r.name]), "The tag could not be deleted");
-      case "tag-push": return done(await net(["push", r.remote, `refs/tags/${r.name}:refs/tags/${r.name}`]), "The push failed");
-      case "stash": return done(await stash(["--include-untracked", ...(r.message ? ["-m", r.message] : [])]), "Nothing could be stashed");
-      case "stash-apply": return done(await write(["stash", "apply", r.ref]), "The stash could not be applied");
-      case "stash-pop": return done(await write(["stash", "pop", r.ref]), "The stash could not be applied");
-      case "stash-drop": return done(await write(["stash", "drop", r.ref]), "The stash could not be dropped");
-      case "stage": return done(await write(r.paths?.length ? ["add", "-A", "--", ...r.paths] : ["add", "-A"]), "It could not be staged");
+      case "tag": return done(await gwrite(["tag", "--", r.name, r.at]), "The tag could not be made");
+      case "tag-delete": return done(await gwrite(["tag", "-d", "--", r.name]), "The tag could not be deleted");
+      case "tag-push": return done(await gnet(["push", r.remote, `refs/tags/${r.name}:refs/tags/${r.name}`]), "The push failed");
+      case "stash": return done(await gstash(["--include-untracked", ...(r.message ? ["-m", r.message] : [])]), "Nothing could be stashed");
+      case "stash-apply": return done(await gwrite(["stash", "apply", r.ref]), "The stash could not be applied");
+      case "stash-pop": return done(await gwrite(["stash", "pop", r.ref]), "The stash could not be applied");
+      case "stash-drop": return done(await gwrite(["stash", "drop", r.ref]), "The stash could not be dropped");
+      case "stage": return done(await gwrite(r.paths?.length ? ["add", "-A", "--", ...r.paths] : ["add", "-A"]), "It could not be staged");
       // `reset` and not `restore --staged`: it also works before the first commit.
-      case "unstage": return done(await write(r.paths?.length ? ["reset", "-q", "--", ...r.paths] : ["reset", "-q"]), "It could not be unstaged");
+      case "unstage": return done(await gwrite(r.paths?.length ? ["reset", "-q", "--", ...r.paths] : ["reset", "-q"]), "It could not be unstaged");
       case "discard": {
         // Nothing is thrown away: the file's changes become a stash, which can be applied
         // again. All of them, what is staged too: the file is as the last commit has it. Not
         // `--keep-index`, which would leave the staged part: that stash can't be applied
         // again over the staged part without a conflict.
-        const result = await write(["stash", "push", "--include-untracked", "-m", `Discarded: ${r.path}`, "--", r.path]);
+        const result = await gwrite(["stash", "push", "--include-untracked", "-m", `Discarded: ${r.path}`, "--", r.path]);
         return done(result, "It could not be discarded", "Kept as a stash");
       }
       case "discard-all": {
@@ -203,15 +207,15 @@ export async function perform(r) {
           const collision = discardCollision(deleted, current.stdout, caseSetting.stdout.trim() === "true");
           if (collision) return { error: `Restoring a tracked file would overwrite “${collision}”. Move it out of the way first.` };
         }
-        const result = await stash([...(untracked ? ["--include-untracked"] : []), "-m", "Discarded: all changes"]);
+        const result = await gstash([...(untracked ? ["--include-untracked"] : []), "-m", "Discarded: all changes"]);
         return done(result, "The changes could not be discarded", "Kept as a stash");
       }
       case "commit": {
         if (r.all) {
-          const staged = await write(["add", "-A"]);
+          const staged = await gwrite(["add", "-A"]);
           if (staged.code !== 0) return { error: complaint(staged, "The changes could not be staged") };
         }
-        return done(await write(["commit", "-m", r.message]), "The commit failed");
+        return done(await gwrite(["commit", "-m", r.message]), "The commit failed");
       }
       default: return { error: `Unknown request “${r.op}”` };
     }

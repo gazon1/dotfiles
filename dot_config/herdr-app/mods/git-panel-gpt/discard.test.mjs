@@ -31,11 +31,11 @@ const fixture = async (t) => {
   put("tracked.txt", "original");
   git("add", ".");
   git("commit", "-m", "Initial");
-  const { guard, probe } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe"]);
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
   const at = await probe(root, null);
   const identity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId ?? null, commonId: at.commonId ?? null, on: null };
   const expect = { branch: "main", refs: [["HEAD", git("rev-parse", "HEAD")]], identity };
-  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
   return {
     root, git, put, identity,
     discard: (includeUntracked) => perform({ op: "discard-all", root, on: null, expect, includeUntracked }),
