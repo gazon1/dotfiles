@@ -42,13 +42,15 @@ export async function probe(cwd, on) {
 
 export async function guard(root, on, git, expect, checkOperation = true) {
   const id = expect?.identity;
-  if (!id || id.root !== root || (id.on ?? null) !== (on ?? null) || !id.dir || !id.common) return "This is no longer the same Git checkout";
-  const at = await probe(root, on);
+  if (!id || id.root !== root || (id.on ?? null) !== (on ?? null) || !id.dir || !id.common || !id.dirId || !id.commonId) return "This is no longer the same Git checkout";
+  let at;
+  try { at = await probe(root, on); } catch { return "This is no longer the same Git checkout"; }
   if (!at || at.root !== root) return "This is no longer the same Git checkout";
   if (at.dir !== id.dir || at.common !== id.common) return "This is no longer the same Git checkout";
-  // If filesystem identity was captured, require it to match; a same-path replacement keeps paths but not inode identity.
-  if (id.dirId && at.dirId !== id.dirId) return "This is no longer the same Git checkout";
-  if (id.commonId && at.commonId !== id.commonId) return "This is no longer the same Git checkout";
+  // Filesystem identity is mandatory: a same-path replacement keeps paths but not inode identity,
+  // and missing/unreadable identity must fail closed rather than weaken the check.
+  if (!at.dirId || !at.commonId) return "This is no longer the same Git checkout";
+  if (at.dirId !== id.dirId || at.commonId !== id.commonId) return "This is no longer the same Git checkout";
   if (checkOperation && at.state) return `${at.state} in progress: finish or abort it in a terminal first`;
   if ("branch" in expect) {
     // --short can say "heads/main" when a tag is called main too.

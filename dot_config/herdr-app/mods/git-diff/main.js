@@ -223,6 +223,18 @@ export default class GitDiff extends View {
     };
     let groups, from = null, range = null, head = null;
     if (s.kind === "work") {
+      // Capture checkout identity BEFORE reading files/refs: a replacement that happens during the
+      // read must not be allowed to stage into a different checkout that happens to share branch+HEAD.
+      // Filesystem identity is mandatory; if it cannot be confirmed, leave identity out so mutations fail closed.
+      let workIdentity = null;
+      try {
+        const at = await probe(req.root, req.on);
+        if (at?.root && at.dir && at.common && at.dirId && at.commonId) {
+          workIdentity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId, commonId: at.commonId, on: req.on ?? null };
+        }
+      } catch {
+        // Identity is required for staging; leaving it out makes mutations fail closed.
+      }
       const [staged, unstaged, fresh, branch, tip] = await Promise.all([
         files("Staged", "staged", ["--cached"]), files("Not staged", "unstaged", []),
         this.gitOf(req, ["ls-files", "--others", "--exclude-standard", "-z"]),
@@ -231,12 +243,7 @@ export default class GitDiff extends View {
       ]);
       head = { branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : null,
         refs: [["HEAD", tip.code === 0 ? tip.stdout.trim() : null]] };
-      try {
-        const at = await probe(req.root, req.on);
-        if (at) head.identity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId ?? null, commonId: at.commonId ?? null, on: req.on ?? null };
-      } catch {
-        // Identity is required for staging; leaving it out makes mutations fail closed.
-      }
+      if (workIdentity) head.identity = workIdentity;
       for (const path of fresh.stdout.split("\0").filter(Boolean)) unstaged.files.push({ path, mark: "U" });
       if (!staged.files.length) unstaged.label = "Changes";
       groups = [staged, unstaged];
@@ -336,7 +343,8 @@ export default class GitDiff extends View {
       oneSided: f.mark === "A" || f.mark === "D" || f.mark === "U",
       grammar: syntax.language(f.path), colorLeft: COLOR_CHARS };
     const patches = editable ? hunks.map((_, i) => diff.hunkPatch(parsed, i)) : [];
-    if (expect && patches.some(Boolean)) doc.stage = { patches, raw, expect, staged: cur.group === "staged" };
+    // Staging requires a confirmed checkout identity; missing identity must fail closed.
+    if (expect?.identity && patches.some(Boolean)) doc.stage = { patches, raw, expect, staged: cur.group === "staged" };
     this.buildRows(doc);
     // Which words changed, for the lines that replaced others: worked out here, not while
     // drawing, and only as far as the budget goes. Past it a changed line is all one color.

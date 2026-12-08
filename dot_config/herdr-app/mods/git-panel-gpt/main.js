@@ -417,7 +417,10 @@ export default class GitPanel extends View {
       if (this.key() !== context) return;
     }
     this.root = at.root; this.on = on; this.common = at.common; this.dir = at.dir; this.dirId = at.dirId ?? null; this.commonId = at.commonId ?? null; this.state = at.state; this.error = null;
-    this.identity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId ?? null, commonId: at.commonId ?? null, on: on ?? null };
+    // Filesystem identity is mandatory for mutations: if it cannot be confirmed, keep no mutation identity.
+    this.identity = (at.dirId && at.commonId)
+      ? { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId, commonId: at.commonId, on: on ?? null }
+      : null;
     this.loadHubCache();
     this.showDraft(JSON.stringify([on ?? null, at.root]));
     this.status = st;
@@ -695,8 +698,8 @@ export default class GitPanel extends View {
   }
 
   identityOf() {
-    if (!this.root || !this.dir || !this.common) return null;
-    return { root: this.root, dir: this.dir, common: this.common, dirId: this.dirId ?? null, commonId: this.commonId ?? null, on: this.on ?? null };
+    if (!this.root || !this.dir || !this.common || !this.dirId || !this.commonId) return null;
+    return { root: this.root, dir: this.dir, common: this.common, dirId: this.dirId, commonId: this.commonId, on: this.on ?? null };
   }
 
   // Runs a request, from a button here or left by a menu or a dialog.

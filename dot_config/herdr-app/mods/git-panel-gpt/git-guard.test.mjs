@@ -183,6 +183,50 @@ test("a missing identity refuses a write", async (t) => {
   assert.match(await guard(root, null, at, noId), /no longer the same Git checkout/);
 });
 
+test("a missing dirId in identity refuses a write (no weakening when filesystem identity is unavailable)", async (t) => {
+  const { root, guard, at, expect } = await fixture(t);
+  const bad = { ...expect, identity: { ...expect.identity, dirId: null } };
+  assert.match(await guard(root, null, at, bad), /no longer the same Git checkout/);
+});
+
+test("a missing commonId in identity refuses a write (no weakening when filesystem identity is unavailable)", async (t) => {
+  const { root, guard, at, expect } = await fixture(t);
+  const bad = { ...expect, identity: { ...expect.identity, commonId: null } };
+  assert.match(await guard(root, null, at, bad), /no longer the same Git checkout/);
+});
+
+test("an unreadable filesystem identity from probe refuses a write (fail closed)", async () => {
+  // Simulate stat not available / failing: probe script returns empty dirId/commonId.
+  const fakeProbeOut = ["/repo", "/repo/.git", "/repo/.git", "", ""].join("\n") + "\n";
+  const exec = async () => ({ code: 0, stdout: fakeProbeOut, stderr: "" });
+  const { guard } = functionsFrom(source("git-guard"), { exec }, ["guard"]);
+  const git = async () => ({ code: 0, stdout: "", stderr: "" });
+  const identity = { root: "/repo", dir: "/repo/.git", common: "/repo/.git", dirId: "1:2", commonId: "1:3", on: null };
+  const expect = { branch: null, refs: [], identity };
+  assert.match(await guard("/repo", null, git, expect), /no longer the same Git checkout/);
+});
+
+test("a mismatched dirId refuses a write", async (t) => {
+  const { root, guard, at, expect } = await fixture(t);
+  const bad = { ...expect, identity: { ...expect.identity, dirId: "999:999" } };
+  assert.match(await guard(root, null, at, bad), /no longer the same Git checkout/);
+});
+
+test("a mismatched commonId refuses a write", async (t) => {
+  const { root, guard, at, expect } = await fixture(t);
+  const bad = { ...expect, identity: { ...expect.identity, commonId: "999:999" } };
+  assert.match(await guard(root, null, at, bad), /no longer the same Git checkout/);
+});
+
+test("probe failure refuses a write (fail closed)", async () => {
+  const exec = async () => ({ code: 1, stdout: "", stderr: "fatal: permission denied" });
+  const { guard } = functionsFrom(source("git-guard"), { exec }, ["guard"]);
+  const git = async () => ({ code: 0, stdout: "", stderr: "" });
+  const identity = { root: "/repo", dir: "/repo/.git", common: "/repo/.git", dirId: "1:2", commonId: "1:3", on: null };
+  const expect = { branch: null, refs: [], identity };
+  assert.match(await guard("/repo", null, git, expect), /no longer the same Git checkout/);
+});
+
 test("a missing execution target refuses a write", async (t) => {
   const { root, guard, at, expect } = await fixture(t);
   const bad = { ...expect, identity: { ...expect.identity, on: "remote" } };
