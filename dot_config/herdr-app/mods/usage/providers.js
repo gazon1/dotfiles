@@ -72,7 +72,9 @@ export function failure(provider, reason, now = Date.now()) {
 export function merge(before, fresh) {
   const old = new Map(before.map((r) => [r.provider, r]));
   return fresh.map((r) => {
-    if (r.status === "ok") return r;
+    // Only a failed request keeps the last numbers. An authoritative
+    // unavailable answer means the source has no quota to confirm anymore.
+    if (r.status !== "error") return r;
     const keep = old.get(r.provider);
     // The numbers of the last answer that worked are kept, and they are kept
     // as well when the refresh after that fails as well.
@@ -208,11 +210,11 @@ function timestamp(value) {
 function commandCodeWindow(value, label, now) {
   if (!value || typeof value !== "object") return null;
   const cap = number(value.cap);
-  if (cap == null || cap <= 0) return null;
-  const used = number(value.used) ?? 0;
+  const used = number(value.used);
   const resetAt = timestamp(value.resetAt);
+  if (cap == null || cap <= 0 || used == null || used < 0 || resetAt == null) return null;
   // A window that ended before the answer arrived is over, not a zero left.
-  if (resetAt != null && resetAt <= now) return null;
+  if (resetAt <= now) return null;
   return { label, usedPercent: Math.max(0, Math.min(100, (used / cap) * 100)), resetAt };
 }
 

@@ -164,6 +164,26 @@ plan. These routes have no compatibility promise, so a changed shape is reported
 guessed around. What each value is and where it comes from is in
 [provider-contracts.md](provider-contracts.md).
 
+### The window smoke test
+
+`herdr-app check` proves that the mod loads and renders once; it does not exercise the layout or
+state transitions. Do this short check in the real window after a change to Usage:
+
+1. Start Herdr: `Loading…` is shown, then the provider rows replace it.
+2. Remove or break one provider key: that provider shows why it could not read the key, and the
+   other provider still loads.
+3. With data already shown, make a refresh fail (for example, disconnect the network): the old
+   numbers stay, marked stale, with the reason beside them.
+4. Click a provider row: its limits open as bars; click it again and they close.
+5. Fold the sidebar to its rail and unfold it: the block becomes one cell per provider and returns
+   to rows without restarting Herdr.
+6. Drag the sidebar width: the row switches between rows and rail at the narrow width, and its
+   height follows the content.
+7. Wait for or inject a reset time that has passed: that window disappears instead of showing
+   `0m`, and a provider with no live window says `Quota reset`.
+8. After a successful Command Code answer, force an authoritative `unavailable` answer: its old
+   limits disappear; a later request error must not bring them back.
+
 ## The layout
 
 `dot_config/herdr-app/layouts/my-layout.json` is the layout in use. What is in it:

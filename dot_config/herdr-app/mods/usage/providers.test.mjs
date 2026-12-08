@@ -318,6 +318,53 @@ test("an unknown plan keeps the rolling windows without a monthly percentage", (
   assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
 });
 
+test("a Command Code window without a usable used value is left out", () => {
+  const now = 1796688000000;
+  for (const used of [undefined, null, -1, "not-a-number"]) {
+    const credits = fixture("commandcode-credits.json");
+    const window = credits.windowLimits.fiveHour;
+    if (used === undefined) delete window.used; else window.used = used;
+    const result = commandCode(credits, null, now);
+    assert.deepEqual(result.limits.map(l => l.label), ["7d"], `used ${String(used)} is not 0%`);
+  }
+});
+
+test("a Command Code window without a usable reset time is left out", () => {
+  const now = 1796688000000;
+  for (const resetAt of [undefined, null, -1, "not-a-date", 0]) {
+    const credits = fixture("commandcode-credits.json");
+    const window = credits.windowLimits.fiveHour;
+    if (resetAt === undefined) delete window.resetAt; else window.resetAt = resetAt;
+    const result = commandCode(credits, null, now);
+    assert.deepEqual(result.limits.map(l => l.label), ["7d"], `resetAt ${String(resetAt)} is not a time`);
+  }
+});
+
+test("Command Code accepts numeric strings and both timestamp units", () => {
+  const credits = fixture("commandcode-credits.json");
+  credits.windowLimits.fiveHour.used = "0.5";
+  credits.windowLimits.fiveHour.cap = "14";
+  credits.windowLimits.fiveHour.resetAt = "1796765780";
+  credits.windowLimits.weekly.used = "5";
+  credits.windowLimits.weekly.cap = "35";
+  credits.windowLimits.weekly.resetAt = new Date(1796901882462).toISOString();
+  const result = commandCode(credits, null, 1796688000000);
+  assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
+  assert.equal(result.limits[0].usedPercent, (0.5 / 14) * 100);
+  assert.equal(result.limits[0].resetAt, 1796765780000);
+  assert.equal(result.limits[1].resetAt, 1796901882462);
+});
+
+test("an answer without any usable Command Code window is unavailable", () => {
+  const credits = fixture("commandcode-credits.json");
+  delete credits.windowLimits.fiveHour;
+  delete credits.windowLimits.weekly;
+  const result = commandCode(credits, null, 1796688000000);
+  assert.equal(result.status, "unavailable");
+  assert.equal(result.reason, "Quota unavailable");
+  assert.deepEqual(result.limits, []);
+});
+
 test("an answer without a credits object is malformed", () => {
   assert.equal(commandCode({ windowLimits: {} }, null, Date.now()).reason, "Malformed response");
   assert.equal(commandCode(null, null, Date.now()).reason, "Malformed response");
@@ -397,4 +444,40 @@ test("a second failure keeps the numbers as well", () => {
   assert.deepEqual(twice[0].limits, good.limits, "the numbers are kept when it fails again");
   assert.equal(twice[0].stale, true);
   assert.equal(twice[0].reason, "Timed out");
+});
+
+test("an authoritative unavailable answer clears the old limits", () => {
+  const good = { provider: "minimax", status: "ok", reason: null, updatedAt: 1, limits: [{ label: "5h", usedPercent: 20, resetAt: 2 }] };
+  const unavailable = { provider: "minimax", status: "unavailable", reason: "Quota unavailable", updatedAt: 2, limits: [] };
+  const merged = merge([good], [unavailable]);
+  assert.equal(merged[0].status, "unavailable");
+  assert.deepEqual(merged[0].limits, []);
+  assert.equal(merged[0].stale, undefined);
+});
+
+test("ok to error to error keeps the last successful limits", () => {
+  const good = { provider: "minimax", status: "ok", reason: null, updatedAt: 1, limits: [{ label: "5h", usedPercent: 20, resetAt: 2 }] };
+  const failed = { provider: "minimax", status: "error", reason: "Timed out", updatedAt: 2, limits: [] };
+  const once = merge([good], [failed]);
+  const twice = merge(once, [failed]);
+  assert.deepEqual(twice[0].limits, good.limits);
+  assert.equal(twice[0].status, "error");
+  assert.equal(twice[0].stale, true);
+});
+
+test("ok to error to ok replaces the old limits", () => {
+  const old = { provider: "minimax", status: "ok", reason: null, updatedAt: 1, limits: [{ label: "5h", usedPercent: 20, resetAt: 2 }] };
+  const failed = { provider: "minimax", status: "error", reason: "Timed out", updatedAt: 2, limits: [] };
+  const fresh = { provider: "minimax", status: "ok", reason: null, updatedAt: 3, limits: [{ label: "7d", usedPercent: 60, resetAt: 4 }] };
+  const merged = merge(merge([old], [failed]), [fresh]);
+  assert.deepEqual(merged[0], fresh);
+});
+
+test("unavailable to error does not restore an unconfirmed quota", () => {
+  const unavailable = { provider: "minimax", status: "unavailable", reason: "Quota unavailable", updatedAt: 1, limits: [] };
+  const failed = { provider: "minimax", status: "error", reason: "Timed out", updatedAt: 2, limits: [] };
+  const merged = merge([unavailable], [failed]);
+  assert.deepEqual(merged[0].limits, []);
+  assert.equal(merged[0].status, "error");
+  assert.equal(merged[0].stale, undefined);
 });

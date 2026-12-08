@@ -3,7 +3,8 @@
 // the app's own check, which loads the mod, runs its init and renders it. A
 // method used where a child belongs - `.flex_shrink_0` instead of
 // `.flex_shrink_0()` - is what took the whole sidebar down once, and the
-// check says so.
+// check says so. Layout and state transitions need the manual window smoke
+// test in docs/herdr.md.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
