@@ -28,6 +28,20 @@ test("the small date language is deterministic with an injected clock", () => {
   assert.deepEqual(takeDue("ship @eom", now), { text: "ship", due: "2026-12-31", matched: true });
 });
 
+test("24-hour times cover midnight through the last minute", () => {
+  assert.equal(takeDue("ship @00:00", now).due, "2026-12-09 00:00");
+  assert.equal(takeDue("ship @09:00", now).due, "2026-12-09 09:00");
+  assert.equal(takeDue("ship @12:00", now).due, "2026-12-08 12:00");
+  assert.equal(takeDue("ship @13:00", now).due, "2026-12-08 13:00");
+  assert.equal(takeDue("ship @23:59", now).due, "2026-12-08 23:59");
+  assert.equal(takeDue("ship @today 09:00", now).due, "2026-12-08 09:00");
+});
+
+test("invalid 24-hour values are rejected", () => {
+  assert.match(takeDue("ship @24:00", now).error, /Invalid due time/);
+  assert.match(takeDue("ship @12:60", now).error, /Invalid due time/);
+});
+
 test("an @word that is not a date stays task text", () => {
   assert.deepEqual(takeDue("mail @ops", now), { text: "mail @ops", due: null, matched: false });
   assert.deepEqual(takeDue("mail @ops @tomorrow", now), { text: "mail @ops", due: "2026-12-09", matched: true });

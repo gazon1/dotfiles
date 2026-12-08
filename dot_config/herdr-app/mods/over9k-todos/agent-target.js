@@ -8,27 +8,25 @@ function under(folder, root) {
   return a === b || a.startsWith(`${b}/`);
 }
 
-export async function runningIn(agents, panes, spaces, folder, canonicalize = async (value) => value) {
+export async function runningIn(agents, panes, spaces, folder, identityOf, canonicalize = async (value) => value) {
   if (!folder) return [];
-  const root = await canonicalize(folder).catch(() => folder);
+  let root;
+  try { root = await identityOf(folder); } catch { return []; }
   const spaceByTab = new Map(spaces.flatMap((space) => (space.tabs ?? []).map((tab) => [tab.id, space])));
   const found = [];
   for (const agent of agents) {
     const pane = panes.find((entry) => entry.terminal === agent.address);
     const space = pane && spaceByTab.get(pane.tab);
     if (!pane?.cwd || !space || space.machine) continue;
-    const cwd = await canonicalize(pane.cwd).catch(() => pane.cwd);
-    if (under(cwd, root)) found.push(agent);
+    let cwd, other;
+    try { cwd = await canonicalize(pane.cwd); other = await identityOf(pane.cwd); } catch { continue; }
+    if (root.git ? other.git && other.identity === root.identity : under(cwd, root.identity)) found.push(agent);
   }
   return found;
 }
 
 export function agentName(agent) {
   return agent?.tab_name || agent?.pane_name || agent?.program?.name || "Agent";
-}
-
-export function shellQuote(value) {
-  return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
 // Delivery is successful only after Herdr accepts the send. Focusing is a
@@ -46,19 +44,11 @@ export function launchAgent({ launch, args }) {
   launch(args);
 }
 
-// commandFor returns an exact command only after the caller has tested that the
-// installed CLI and its project path work. Without one, the prompt says nothing
-// was claimed done and leaves the task open.
-export function taskPrompt(items, commandFor = null) {
+export function taskPrompt(items) {
   const xs = [items].flat();
   if (!xs.length) return "";
   const due = (item) => (item.due ? ` (due ${item.due})` : "");
-  const instructions = xs.map((item) => {
-    const command = commandFor?.(item) ?? null;
-    return command
-      ? `When this is finished and verified, run exactly:\n\`${command}\`\nThat command is what marks it done; do not claim it is done before then. If your container, sandbox or machine cannot reach that host-local path, leave the item open and report the limitation.`
-      : "Leave this item open. This agent environment has not been verified to have the local task command; do not claim the task was marked done.";
-  });
-  if (xs.length === 1) return `Work on this one to-do and only this one: ${xs[0].text}${due(xs[0])}\n\n${instructions[0]}`;
-  return `Work on these to-dos and only these:\n\n${xs.map((item, index) => `${index + 1}. ${item.text}${due(item)}`).join("\n")}\n\n${instructions.join("\n\n")}`;
+  const leaveOpen = "Leave this item open. This agent environment has not been verified to have the local task command; do not claim the task was marked done.";
+  if (xs.length === 1) return `Work on this one to-do and only this one: ${xs[0].text}${due(xs[0])}\n\n${leaveOpen}`;
+  return `Work on these to-dos and only these:\n\n${xs.map((item, index) => `${index + 1}. ${item.text}${due(item)}`).join("\n")}\n\n${leaveOpen}`;
 }

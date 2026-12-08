@@ -20,20 +20,31 @@ export function validStorageDate(value) {
 }
 
 function readTime(value, loose = false) {
-  let word = String(value ?? "").toLowerCase().replace(/\s+/g, "").replace(/([ap])\.m\.?$/, "$1m");
+  const word = String(value ?? "").toLowerCase().replace(/\s+/g, "").replace(/([ap])\.m\.?$/, "$1m");
   if (PARTS[word]) return PARTS[word];
-  const match = /^(\d{1,2})(?::(\d{2}))?([ap]m?)?$/.exec(word);
+  let match = /^(\d{1,2}):(\d{2})([ap]m?)?$/.exec(word);
+  if (match) {
+    let hour = Number(match[1]);
+    const minute = Number(match[2]);
+    const suffix = match[3];
+    if (suffix) {
+      if (hour > 12 || hour === 0) return null;
+      if (hour === 12) hour = 0;
+      if (suffix[0] === "p") hour += 12;
+    } else if (hour > 23) return null;
+    return minute < 60 ? `${pad(hour)}:${pad(minute)}` : null;
+  }
+  match = /^(\d{1,2})([ap]m?)?$/.exec(word);
   if (!match) return null;
   let hour = Number(match[1]);
-  const minute = Number(match[2] ?? 0);
-  const suffix = match[3];
+  const suffix = match[2];
   if (suffix) {
     if (hour > 12 || hour === 0) return null;
     if (hour === 12) hour = 0;
     if (suffix[0] === "p") hour += 12;
   } else if (loose && hour >= 1 && hour <= 7) hour += 12;
   else if (hour < 13 || hour > 23) return null;
-  return hour < 24 && minute < 60 ? `${pad(hour)}:${pad(minute)}` : null;
+  return `${pad(hour)}:00`;
 }
 
 function weekday(token, now) {
@@ -92,6 +103,7 @@ export function takeDue(text, now = new Date()) {
     const word = head[1].toLowerCase();
     const when = readWhen(word, now);
     if (!when) {
+      if (looksLikeTime(word)) return { text, due: null, matched: true, error: `Invalid due time: ${word}` };
       if (looksLikeDate(word)) return { text, due: null, matched: true, error: `Invalid due date: ${word}` };
       continue;
     }

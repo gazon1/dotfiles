@@ -132,10 +132,10 @@ async function canonical(folder) {
 async function commonDir(folder) {
   try {
     const { stdout } = await run("git", ["-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    return await canonical(stdout.trim());
+    return { identity: await canonical(stdout.trim()), git: true };
   } catch (error) {
     const message = String(error?.stderr || error?.message || error);
-    if (/not a git repository/i.test(message)) return folder;
+    if (/not a git repository/i.test(message)) return { identity: folder, git: false };
     if (error?.code === "ENOENT") throw new TodoError("Git is required to identify a project; it was not found.", 74);
     throw new TodoError(`Could not resolve the Git common directory: ${message.trim()}`, 74);
   }
@@ -143,8 +143,8 @@ async function commonDir(folder) {
 
 export async function resolveProject(folder = process.cwd(), dir = dataDir()) {
   const canonicalFolder = await canonical(folder);
-  const identity = await commonDir(canonicalFolder);
-  return { folder: canonicalFolder, identity, slug: slugForIdentity(identity), file: filenameForIdentity(identity), path: path.join(dir, filenameForIdentity(identity)), dataDir: dir };
+  const project = await commonDir(canonicalFolder);
+  return { folder: canonicalFolder, identity: project.identity, git: project.git, slug: slugForIdentity(project.identity), file: filenameForIdentity(project.identity), path: path.join(dir, filenameForIdentity(project.identity)), dataDir: dir };
 }
 
 export async function resolveIdentity(identity, dir = dataDir()) {

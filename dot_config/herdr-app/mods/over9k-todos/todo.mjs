@@ -23,6 +23,7 @@ Commands:
   rm <id|n|text>       delete one
   clear                delete every completed to-do
   info                 show the resolved project identity and file
+  identity             show canonical project identity (for agent matching)
 
 Options:
   -p, --project <dir>  project folder (default: current folder)
@@ -111,6 +112,11 @@ async function main() {
   const { opts, command, args } = parse(process.argv.slice(2));
   if (command === "version") return console.log(VERSION);
   if (command === "help") return console.log(HELP);
+  if (command === "identity") {
+    const target = await project(opts);
+    const answer = { folder: target.folder, identity: target.identity, git: target.git };
+    return console.log(opts.json ? JSON.stringify(answer) : `${answer.identity}${answer.git ? " (git)" : ""}`);
+  }
   if (command === "list" || command === "ls") {
     if (opts.all) return printAll(await listAll(), opts.json);
     return printList(await readList(await project(opts)), opts.json);

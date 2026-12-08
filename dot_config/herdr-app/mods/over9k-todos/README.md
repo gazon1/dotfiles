@@ -23,8 +23,8 @@ them back without changing task text, due dates or completion timestamps.
 
 ## Local CLI
 
-The CLI is the only write path used by the panel. Its installed absolute path is
-shown by the panel's agent prompt; for this checkout it is:
+The CLI is the only write path used by the panel. It is a separate interface for
+people and for agents whose environments have been verified; for this checkout:
 
 ```sh
 ~/.config/herdr-app/mods/over9k-todos/todo.mjs --help
@@ -44,6 +44,8 @@ todo.mjs list --all --json
 The CLI resolves the project from its current folder by default. `--project
 DIR` targets another local checkout and `--identity ID` uses the canonical
 identity printed by `--json` when the caller has no project folder.
+In the panel, `#project` can target every project already in the store by its
+saved slug, even when that project has no open space.
 
 Mutations run under util-linux `flock`, read the latest file, and replace it
 with an atomic rename. Concurrent writers wait for the lock; if it cannot be

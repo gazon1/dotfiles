@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 import { view } from "../../../../docs/tests/mod-view.mjs";
+import { dueEditArgs, takeDue } from "./date.js";
 
 const folder = new URL(".", import.meta.url).pathname;
 const moduleURL = new URL("./main.js", import.meta.url);
@@ -12,8 +13,14 @@ function host(overrides = {}) {
     notify: (message) => notifications.push(message),
     agentName: () => "Agent",
     taskPrompt: () => "work",
+    takeDue,
+    dueEditArgs,
     shared: () => null,
     home: () => "/home/test",
+    spaces: () => [],
+    panes: () => [],
+    agents: () => [],
+    runningIn: async () => [],
     sendToAgent: async () => ({ warning: null }),
     launchAgent: () => {},
     hc: async () => ({ code: 0 }),
@@ -21,6 +28,12 @@ function host(overrides = {}) {
     ...overrides,
   });
   return { mod, notifications };
+}
+
+function jobs() {
+  const pending = [];
+  const cx = { spawn(fn) { pending.push(fn(cx)); }, notify() {} };
+  return { cx, settle: () => Promise.all(pending.splice(0)) };
 }
 
 test("a failed send shows an error and never a success notification", async () => {
@@ -45,6 +58,119 @@ test("a failed launch shows an error and never a success notification", async ()
   assert.equal(notifications.length, 1);
   assert.match(notifications[0].title, /Could not start/);
   assert.doesNotMatch(notifications[0].title, /Started/);
+});
+
+test("a local or remote space sets the current project without guessing", async () => {
+  let spacesNow = [{ active: true, machine: null, folder: "/work/space" }];
+  const { mod } = host({
+    spaces: () => spacesNow,
+    focused: () => ({ cwd: "/work/repo/src" }),
+    agents: () => [],
+    home: () => "/home/test",
+    shared: () => null,
+  });
+  mod.refresh = async () => {};
+  const local = jobs();
+  mod.findHere(local.cx);
+  await local.settle();
+  assert.equal(mod.hereFolder, "/work/repo/src");
+  assert.equal(mod.hereError, null);
+  spacesNow = [{ active: true, machine: "laptop", folder: "/work/repo/src" }];
+  mod.hereFrom = null;
+  mod.findHere({ notify() {} });
+  assert.equal(mod.hereFolder, null);
+  assert.match(mod.hereError, /local-only/);
+});
+
+test("saved projects without a folder remain available through #project", async () => {
+  const { mod } = host();
+  mod.lists = {
+    current: { identity: "current", slug: "current", folder: "/work/current", rawHash: "current-hash", items: [] },
+    saved: { identity: "saved", slug: "saved", rawHash: "saved-hash", items: [] },
+  };
+  mod.here = mod.lists.current;
+  mod.hereFolder = "/work/current";
+  const choices = mod.projectChoices({});
+  assert.ok(choices.some((choice) => choice.identity === "saved" && choice.folder === null));
+  assert.equal(mod.projectFor("saved").identity, "saved");
+
+  const calls = [];
+  mod.input = { set_value(value) { calls.push(value); } };
+  mod.typed = "new task #saved";
+  mod.mutate = async (command, args, target) => { calls.push({ command, args, target }); return {}; };
+  mod.refresh = async () => {};
+  const { cx, settle } = jobs();
+  mod.add(mod.typed, cx);
+  await settle();
+  assert.equal(calls[0].target.identity, "saved");
+  assert.equal(calls[0].target.rawHash, "saved-hash");
+  assert.equal(calls[1], "");
+});
+
+test("a failed add keeps the draft; success clears it", async () => {
+  const { mod } = host();
+  mod.lists = { current: { identity: "current", slug: "current", folder: "/work/current", rawHash: "hash", items: [] } };
+  mod.here = mod.lists.current;
+  mod.hereFolder = "/work/current";
+  mod.typed = "keep me";
+  const values = [];
+  mod.input = { set_value(value) { values.push(value); } };
+  mod.mutate = async () => null;
+  mod.refresh = async () => {};
+  let run = jobs();
+  mod.add(mod.typed, run.cx);
+  await run.settle();
+  assert.deepEqual(values, []);
+  assert.equal(mod.typed, "keep me");
+
+  mod.mutate = async () => ({});
+  run = jobs();
+  mod.add(mod.typed, run.cx);
+  await run.settle();
+  assert.deepEqual(values, [""]);
+  assert.equal(mod.typed, "");
+});
+
+test("a failed edit keeps the editor open; success closes it", async () => {
+  const { mod } = host();
+  mod.lists = { current: { identity: "current", slug: "current", folder: "/work/current", rawHash: "hash", items: [] } };
+  mod.editing = { identity: "current", id: "task-id", text: "old", due: null };
+  mod.editInput = { value: () => "new" };
+  mod.mutate = async () => null;
+  mod.refresh = async () => {};
+  let run = jobs();
+  mod.saveEdit(run.cx);
+  await run.settle();
+  assert.ok(mod.editing);
+  assert.equal(mod.savingEdit, false);
+
+  mod.mutate = async () => ({});
+  run = jobs();
+  mod.saveEdit(run.cx);
+  await run.settle();
+  assert.equal(mod.editing, null);
+});
+
+test("a Markdown refresh replaces the panel's snapshot", async () => {
+  const all = { dataDir: "/data", malformed: [], projects: [{ identity: "id", slug: "repo", file: "repo.md", rawHash: "h", items: [{ id: "task-id", text: "before", done: false, due: null, doneOn: null }] }] };
+  const current = { ...all.projects[0], folder: "/work/repo", identity: "id" };
+  const { mod } = host({
+    exec: async (command, args) => {
+      if (args[0] === "list" && args.includes("--all")) return { code: 0, stdout: JSON.stringify(all), stderr: "" };
+      if (args[0] === "list") return { code: 0, stdout: JSON.stringify(current), stderr: "" };
+      if (args[0] === "identity") return { code: 0, stdout: JSON.stringify({ identity: "id", git: true }), stderr: "" };
+      return { code: 0, stdout: process.cwd(), stderr: "" };
+    },
+    agents: () => [],
+    panes: () => [],
+    spaces: () => [],
+  });
+  mod.cliOk = true;
+  mod.cli = "todo.mjs";
+  mod.hereFolder = "/work/repo";
+  mod.lists = { id: { identity: "id", slug: "repo", items: [{ id: "task-id", text: "old", done: false, due: null, doneOn: null }] } };
+  await mod.refresh({ notify() {} });
+  assert.equal(mod.lists.id.items[0].text, "before");
 });
 
 test("the app loads the panel", { skip: hasApp() ? false : "herdr-app is not installed" }, () => {

@@ -39,6 +39,7 @@ export default class Todos extends View {
     try { this.mode = localStorage.getItem("todos.mode") === "all" ? "all" : "here"; } catch { this.mode = "here"; }
     this.filter = null;
     this.editing = null; // { identity, id, text }
+    this.savingEdit = false;
     this.hover = null;
     this.input = InputState.new({ placeholder: "Add a to-do (#project @when)" });
     this.typed = "";
@@ -116,15 +117,21 @@ export default class Todos extends View {
 
   async refreshAgents(cx) {
     const folder = this.hereFolder;
-    if (!folder) {
+    if (!folder || !this.cliOk) {
       this.runningAgents = [];
       return cx.notify();
     }
     const canonicalize = async (value) => {
-      const result = await exec("realpath", ["-e", value], { timeout: 5000 }).catch(() => null);
-      return result?.code === 0 ? result.stdout.trim() : value;
+      const result = await exec("realpath", ["-e", value], { timeout: 5000 });
+      if (result.code !== 0) throw new Error((result.stderr || `Could not canonicalize ${value}`).trim());
+      return result.stdout.trim();
     };
-    const found = await runningIn(agents(), panes(), spaces(), folder, canonicalize).catch(() => []);
+    const identityOf = async (value) => {
+      const result = await exec(this.cli, ["identity", "--json", "--project", value], { timeout: 5000 });
+      if (result.code !== 0) throw new Error((result.stderr || `Could not identify ${value}`).trim());
+      return JSON.parse(result.stdout);
+    };
+    const found = await runningIn(agents(), panes(), spaces(), folder, identityOf, canonicalize).catch(() => []);
     if (folder !== this.hereFolder) return;
     this.runningAgents = found.sort((a, b) => (b.address === this.lastAgent) - (a.address === this.lastAgent));
     cx.notify();
@@ -162,17 +169,27 @@ export default class Todos extends View {
     return list?.folder ? this.name(list.folder) : list?.slug || "project";
   }
   color(list, t) {
-    return list?.folder === home() ? t.muted : hue(this.listName(list));
+    return list?.folder === home() ? t?.muted : hue(this.listName(list));
+  }
+
+  projectTargets(t) {
+    const targets = Object.values(this.lists).map((list) => ({ key: list.slug, name: this.listName(list), color: this.color(list, t), identity: list.identity, rawHash: list.rawHash, folder: list.folder ?? null }));
+    const folders = [...new Set([...spaces().filter((space) => !space.machine).map((space) => (space.folder ?? "").replace(/\/+$/, "")),
+      ...Object.keys(shared("projects.names") ?? {}), ...(shared("projects.pinned") ?? []), ...(shared("projects.auto") ?? [])].filter((folder) => folder && folder !== home()))];
+    for (const folder of folders) {
+      const key = folder.split("/").pop(), name = this.name(folder);
+      if (targets.some((target) => target.folder === folder || (target.key.toLowerCase() === key.toLowerCase() && target.name === name))) continue;
+      targets.push({ key, name, color: this.color({ folder }, t), folder });
+    }
+    return targets;
   }
 
   projectMatches(tag) {
-    const want = tag.toLowerCase();
-    const known = [...new Set([...Object.values(this.lists).map((list) => list.folder), ...spaces().filter((space) => !space.machine).map((space) => (space.folder ?? "").replace(/\/+$/, "")),
-      ...Object.keys(shared("projects.names") ?? {}), ...(shared("projects.pinned") ?? []), ...(shared("projects.auto") ?? [])].filter((folder) => folder && folder !== home()))];
-    const names = (folder) => [this.name(folder), folder.split("/").pop()].map((name) => name.toLowerCase());
-    const exact = known.filter((folder) => names(folder).includes(want));
+    const want = tag.toLowerCase(), known = this.projectTargets();
+    const names = (target) => [target.key, target.name].map((name) => name.toLowerCase());
+    const exact = known.filter((target) => names(target).includes(want));
     if (exact.length) return exact;
-    return known.filter((folder) => names(folder).some((name) => name.startsWith(want)));
+    return known.filter((target) => names(target).some((name) => name.startsWith(want)));
   }
 
   // "#name" only resolves when one project matches. Two repositories with the
@@ -337,11 +354,8 @@ export default class Todos extends View {
 
   // Projects to offer after "#": ones with to-dos, open spaces, listed projects.
   projectChoices(t) {
-    const folders = [...new Set([...Object.values(this.lists).map((list) => list.folder), ...spaces().filter((space) => !space.machine).map((space) => (space.folder ?? "").replace(/\/+$/, "")),
-      ...(shared("projects.pinned") ?? []), ...(shared("projects.auto") ?? [])].filter((folder) => folder && folder !== home()))];
-    const hereFirst = (folder) => (folder === this.hereFolder ? 0 : 1);
-    return folders.sort((a, b) => hereFirst(a) - hereFirst(b) || this.name(a).localeCompare(this.name(b)))
-      .map((folder) => ({ key: folder.split("/").pop(), name: this.name(folder), color: this.color({ folder }, t) }));
+    const hereFirst = (target) => (target.identity === this.here?.identity || target.folder === this.hereFolder ? 0 : 1);
+    return this.projectTargets(t).sort((a, b) => hereFirst(a) - hereFirst(b) || a.name.localeCompare(b.name));
   }
 
   suggestions(value, projects) {
@@ -368,17 +382,17 @@ export default class Todos extends View {
   add(typed, cx) {
     let text = typed.trim();
     if (!text) return;
-    let folder = this.hereFolder;
+    let target = this.here ? { ...this.here, folder: this.hereFolder } : this.hereFolder ? { folder: this.hereFolder } : null;
     const tag = /(?:^|\s)#([\w.-]+)/.exec(text);
     if (tag) {
-      folder = this.projectFor(tag[1]);
-      if (!folder) {
+      target = this.projectFor(tag[1]);
+      if (!target) {
         notify({ title: "Project is not unique", body: `No single project matches #${tag[1]}.`, level: "warning" });
         return;
       }
       text = (text.slice(0, tag.index) + text.slice(tag.index + tag[0].length)).replace(/\s+/g, " ").trim();
     }
-    if (!folder) {
+    if (!target) {
       notify({ title: "No project", body: "Open a project folder or use #project.", level: "warning" });
       return;
     }
@@ -388,19 +402,19 @@ export default class Todos extends View {
       return;
     }
     if (!rest) return;
-    const list = Object.values(this.lists).find((entry) => entry.folder === folder);
-    this.input.set_value("");
-    this.typed = "";
     cx.spawn(async (cx) => {
-      const result = await this.mutate("add", [rest], { folder, identity: list?.identity, rawHash: list?.rawHash }, cx, matched ? ["--due", due ?? ""] : []);
-      if (result) await this.refresh(cx);
+      const result = await this.mutate("add", [rest], target, cx, matched ? ["--due", due ?? ""] : []);
+      if (result) {
+        this.input.set_value("");
+        this.typed = "";
+        await this.refresh(cx);
+      }
     });
   }
 
   saveEdit(cx) {
     const e = this.editing;
-    if (!e) return;
-    this.editing = null;
+    if (!e || this.savingEdit) return;
     const { text, due, matched, error } = takeDue(this.editInput.value().trim());
     if (error) {
       notify({ title: "Invalid due date", body: error, level: "warning" });
@@ -409,11 +423,20 @@ export default class Todos extends View {
     const target = this.lists[e.identity];
     if (!target) return;
     const dueArgs = dueEditArgs(matched, due, Boolean(e.due));
+    this.savingEdit = true;
     cx.spawn(async (cx) => {
-      const result = text
-        ? await this.mutate("edit", [e.id, text], target, cx, dueArgs)
-        : await this.mutate("rm", [e.id], target, cx);
-      if (result) await this.refresh(cx);
+      try {
+        const result = text
+          ? await this.mutate("edit", [e.id, text], target, cx, dueArgs)
+          : await this.mutate("rm", [e.id], target, cx);
+        if (result) {
+          this.editing = null;
+          await this.refresh(cx);
+        }
+      } finally {
+        this.savingEdit = false;
+        cx.notify();
+      }
     });
   }
 
