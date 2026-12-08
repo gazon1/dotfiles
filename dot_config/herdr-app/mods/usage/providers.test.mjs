@@ -17,6 +17,20 @@ import {
 
 const fixture = name => JSON.parse(readFileSync(new URL(`../../../../docs/tests/fixtures/providers/${name}`, import.meta.url), "utf8"));
 
+// The captured answer's windows have ended by now, and the code reads a window
+// that ended before the answer arrived as gone. A test that asks about a live
+// plan therefore needs live windows: the answer of the endpoint is read at the
+// time of the request, and that time is the wall clock of the machine the
+// suite runs on.
+const livePlan = () => {
+  const credits = fixture("commandcode-credits.json");
+  const now = Date.now();
+  for (const window of Object.values(credits.windowLimits ?? {})) {
+    if (window && typeof window.resetAt === "number") window.resetAt = now + 60 * 60 * 1000;
+  }
+  return credits;
+};
+
 // The answer of the endpoint, as a stub of fetch hands it over.
 const answer = (status, body) => ({
   status,
@@ -394,7 +408,7 @@ test("an answer without a credits object is malformed", () => {
 
 test("Command Code reads credits and subscriptions with the key in the header", async () => {
   reset();
-  const credits = fixture("commandcode-credits.json");
+  const credits = livePlan();
   const subscriptions = fixture("commandcode-subscriptions.json");
   const seen = [];
   const result = await withFetch((url, options) => {
@@ -411,7 +425,7 @@ test("Command Code reads credits and subscriptions with the key in the header", 
 
 test("a failed subscription lookup keeps the rolling windows", async () => {
   reset();
-  const credits = fixture("commandcode-credits.json");
+  const credits = livePlan();
   const result = await withFetch(url => Promise.resolve(url.endsWith("/credits") ? answer(200, credits) : answer(500)),
     () => commandQuota("secret-key", 1796688000000));
   assert.equal(result.status, "ok");
@@ -420,7 +434,7 @@ test("a failed subscription lookup keeps the rolling windows", async () => {
 
 test("a hanging subscription gives up on its shorter deadline", async () => {
   reset();
-  const credits = fixture("commandcode-credits.json");
+  const credits = livePlan();
   const delays = [];
   const after = (ms, cb) => {
     delays.push(ms);
@@ -439,7 +453,7 @@ test("a hanging subscription gives up on its shorter deadline", async () => {
 
 test("a malformed subscription keeps the rolling windows", async () => {
   reset();
-  const credits = fixture("commandcode-credits.json");
+  const credits = livePlan();
   const result = await withFetch(url => Promise.resolve(url.endsWith("/credits")
     ? answer(200, credits)
     : answer(200, { success: true, data: { status: "active" } })),
@@ -450,7 +464,7 @@ test("a malformed subscription keeps the rolling windows", async () => {
 
 test("a subscription with an unknown plan keeps the rolling windows", async () => {
   reset();
-  const credits = fixture("commandcode-credits.json");
+  const credits = livePlan();
   const subscriptions = { success: true, data: { planId: "not-in-the-table", status: "active", currentPeriodEnd: null } };
   const result = await withFetch(url => Promise.resolve(url.endsWith("/credits")
     ? answer(200, credits)
