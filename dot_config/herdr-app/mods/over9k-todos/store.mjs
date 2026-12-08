@@ -182,15 +182,22 @@ async function readRaw(file) {
 
 async function assertLocked(file) {
   const lock = path.resolve(`${file}.lock`);
-  let descriptors;
-  try { descriptors = await fs.readdir("/proc/self/fd"); }
-  catch (error) { throw new TodoError(`Could not verify the To-do lock: ${error.message}`, 75); }
-  for (const descriptor of descriptors) {
-    try {
-      if (path.resolve(await fs.readlink(`/proc/self/fd/${descriptor}`)) === lock) return;
-    } catch {}
+  let info, locks;
+  try {
+    info = await fs.stat(lock, { bigint: true });
+    locks = await fs.readFile("/proc/locks", "utf8");
+  } catch (error) {
+    throw new TodoError(`Could not verify the To-do flock: ${error.message}`, 75);
   }
-  throw new TodoError("A task mutation must run with an inherited flock descriptor.", 75);
+  const major = ((info.dev >> 8n) & 0xfffn) | ((info.dev >> 32n) & ~0xfffn);
+  const minor = (info.dev & 0xffn) | ((info.dev >> 12n) & ~0xfffn);
+  for (const line of locks.split("\n")) {
+    const fields = line.trim().split(/\s+/);
+    if (fields[1] !== "FLOCK" || fields[3] !== "WRITE" || Number(fields[4]) !== process.pid) continue;
+    const [lockMajor, lockMinor, inode] = fields[5]?.split(":") ?? [];
+    if (Number.parseInt(lockMajor, 16) === Number(major) && Number.parseInt(lockMinor, 16) === Number(minor) && BigInt(inode) === info.ino) return;
+  }
+  throw new TodoError("A task mutation must run in the process that holds the flock for this list.", 75);
 }
 
 export async function readList(project) {

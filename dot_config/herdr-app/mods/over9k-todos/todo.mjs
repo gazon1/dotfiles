@@ -72,7 +72,7 @@ function runLocked(target) {
   const args = process.argv.slice(2);
   const stop = args.indexOf("--");
   if (stop >= 0) args.splice(stop, 0, "--locked"); else args.push("--locked");
-  const child = spawnSync("flock", ["-w", wait, "-E", "75", `${target.path}.lock`, process.execPath, SELF, ...args], {
+  const child = spawnSync("flock", ["-F", "-w", wait, "-E", "75", `${target.path}.lock`, process.execPath, SELF, ...args], {
     stdio: ["ignore", "inherit", "pipe"],
     encoding: "utf8",
   });

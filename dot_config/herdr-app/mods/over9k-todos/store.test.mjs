@@ -40,6 +40,16 @@ function runCli(args, { cwd, xdg, extraEnv = {} } = {}) {
   });
 }
 
+function runCliWithFd(args, fd, { xdg } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [cli, ...args], { env: { ...process.env, XDG_DATA_HOME: xdg }, stdio: ["ignore", "pipe", "pipe", fd] });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (data) => { stdout += data; });
+    child.stderr.on("data", (data) => { stderr += data; });
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
 async function listed(folder, xdg) {
   const result = await runCli(["list", "--json", "--project", folder], { xdg });
   assert.equal(result.code, 0, result.stderr);
@@ -135,8 +145,20 @@ test("a fake lock environment does not bypass flock", async (t) => {
 
   const internal = await runCli(["--locked", "add", "must not land", "--project", folder], { xdg, extraEnv: env });
   assert.equal(internal.code, 75);
-  assert.match(internal.stderr, /inherited flock descriptor/i);
+  assert.match(internal.stderr, /process that holds the flock/i);
   assert.equal((await listed(folder, xdg)).items.length, 2);
+});
+
+test("an ordinary open descriptor is not proof of a flock", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root);
+  const project = await resolveProject(folder, path.join(xdg, "over9k", "todos"));
+  await fs.mkdir(project.dataDir, { recursive: true });
+  const fd = await fs.open(`${project.path}.lock`, "a+");
+  t.after(() => fd.close());
+  const result = await runCliWithFd(["--locked", "add", "must not land", "--project", folder], fd.fd, { xdg });
+  assert.equal(result.code, 75);
+  assert.match(result.stderr, /process that holds the flock/i);
+  assert.equal((await readList(project)).rawHash, null);
 });
 
 test("malformed lists are rejected and left untouched", async (t) => {
@@ -284,9 +306,11 @@ test("a held flock blocks writes, and killing its owner releases the lock", asyn
   const blocked = await runCli(["add", "must not land", "--project", folder], { xdg, extraEnv: { OVER9K_TODOS_LOCK_WAIT_SECONDS: "0.2" } });
   assert.equal(blocked.code, 75);
   assert.match(blocked.stderr, /flock|lock/i);
-  const bypass = await runCli(["--locked", "add", "bypass", "--project", folder], { xdg });
+  const fd = await fs.open(`${project.path}.lock`, "a+");
+  const bypass = await runCliWithFd(["--locked", "add", "bypass", "--project", folder], fd.fd, { xdg });
+  await fd.close();
   assert.equal(bypass.code, 75);
-  assert.match(bypass.stderr, /inherited flock descriptor/i);
+  assert.match(bypass.stderr, /process that holds the flock/i);
   const closed = new Promise((resolve) => holder.once("close", resolve));
   process.kill(-holder.pid, "SIGKILL");
   await closed;

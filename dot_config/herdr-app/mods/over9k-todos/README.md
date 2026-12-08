@@ -54,8 +54,9 @@ The kernel releases the lock on process death, so a crashed writer does not
 disable the store. `--expect HASH` makes the panel act only on the snapshot it
 drew.
 
-The internal mutation path verifies that the process inherited the lock file
-descriptor. An environment variable or a hidden CLI flag cannot bypass `flock`.
+The internal mutation path checks `/proc/locks` for a kernel `FLOCK` matching
+the current PID, device and inode of this list. An environment variable, a
+hidden CLI flag, or an ordinary open file descriptor cannot bypass `flock`.
 
 `<file>.lock` may remain after any write. That is only the lock's inode; it does
 not mean the lock is held. Never delete a running process's lock to work around

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 import { view } from "../../../../docs/tests/mod-view.mjs";
+import { runningIn as realRunningIn } from "./agent-target.js";
 import { dueEditArgs, takeDue } from "./date.js";
 
 const folder = new URL(".", import.meta.url).pathname;
@@ -206,6 +207,59 @@ test("a Markdown refresh replaces the panel's snapshot", async () => {
   mod.lists = { id: { identity: "id", slug: "repo", items: [{ id: "task-id", text: "old", done: false, due: null, doneOn: null }] } };
   await mod.refresh({ notify() {} });
   assert.equal(mod.lists.id.items[0].text, "before");
+});
+
+test("agent refresh is single-flight and shares identity work", async () => {
+  let identities = 0, realpaths = 0;
+  const agents = [{ address: "t1" }, { address: "t2" }];
+  const panes = [{ terminal: "t1", tab: "tab", cwd: "/work/repo" }, { terminal: "t2", tab: "tab", cwd: "/work/repo" }];
+  const local = [{ machine: null, tabs: [{ id: "tab" }] }];
+  const { mod } = host({
+    exec: async (command, args) => {
+      if (command === "realpath") { realpaths++; return { code: 0, stdout: args[1], stderr: "" }; }
+      if (args[0] === "identity") {
+        identities++;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { code: 0, stdout: JSON.stringify({ identity: "git-common", git: true }), stderr: "" };
+      }
+      return { code: 1, stdout: "", stderr: "unexpected" };
+    },
+    agents: () => agents,
+    panes: () => panes,
+    spaces: () => local,
+    runningIn: realRunningIn,
+  });
+  mod.cliOk = true;
+  mod.cli = "todo.mjs";
+  mod.hereFolder = "/work/repo";
+  mod.agentsRefreshing = null;
+  const cx = { notify() {} };
+  await Promise.all([mod.refreshAgents(cx), mod.refreshAgents(cx)]);
+  assert.equal(realpaths, 1);
+  assert.equal(identities, 1);
+  assert.equal(mod.runningAgents.length, 2);
+});
+
+test("folder identities are reused until the folder set changes", async () => {
+  let identities = 0, folders = ["/work/one"];
+  const { mod } = host({
+    spaces: () => folders.map((folder) => ({ machine: null, folder, tabs: [] })),
+    exec: async (_command, args) => {
+      identities++;
+      return { code: 0, stdout: JSON.stringify({ identity: args[args.length - 1], git: true }), stderr: "" };
+    },
+  });
+  mod.cli = "todo.mjs";
+  mod.folderIdentities = new Map();
+  mod.folderIdentitiesKey = null;
+  mod.folderIdentitiesDirty = true;
+  const cx = { notify() {} };
+  await mod.refreshFolderIdentities(cx);
+  await mod.refreshFolderIdentities(cx);
+  assert.equal(identities, 1);
+  folders = ["/work/two"];
+  await mod.refreshFolderIdentities(cx);
+  assert.equal(identities, 2);
 });
 
 test("the app loads the panel", { skip: hasApp() ? false : "herdr-app is not installed" }, () => {

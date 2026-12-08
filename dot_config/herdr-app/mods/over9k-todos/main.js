@@ -35,8 +35,11 @@ export default class Todos extends View {
     this.cli = `${appHome().replace(/\\/g, "/")}/mods/over9k-todos/todo.mjs`;
     this.cliOk = false;
     this.refreshing = null;
+    this.agentsRefreshing = null;
     this.runningAgents = [];
     this.folderIdentities = new Map();
+    this.folderIdentitiesKey = null;
+    this.folderIdentitiesDirty = true;
     try { this.mode = localStorage.getItem("todos.mode") === "all" ? "all" : "here"; } catch { this.mode = "here"; }
     this.filter = null;
     this.editing = null; // { identity, id, text }
@@ -118,39 +121,60 @@ export default class Todos extends View {
   }
 
   async refreshAgents(cx) {
+    if (this.agentsRefreshing) return this.agentsRefreshing;
     const folder = this.hereFolder;
     if (!folder || !this.cliOk) {
       this.runningAgents = [];
       return cx.notify();
     }
-    const canonicalize = async (value) => {
-      const result = await exec("realpath", ["-e", value], { timeout: 5000 });
-      if (result.code !== 0) throw new Error((result.stderr || `Could not canonicalize ${value}`).trim());
-      return result.stdout.trim();
-    };
-    const identityOf = async (value) => {
-      const result = await exec(this.cli, ["identity", "--json", "--project", value], { timeout: 5000 });
-      if (result.code !== 0) throw new Error((result.stderr || `Could not identify ${value}`).trim());
-      return JSON.parse(result.stdout);
-    };
-    const found = await runningIn(agents(), panes(), spaces(), folder, identityOf, canonicalize).catch(() => []);
-    if (folder !== this.hereFolder) return;
-    this.runningAgents = found.sort((a, b) => (b.address === this.lastAgent) - (a.address === this.lastAgent));
+    this.agentsRefreshing = (async () => {
+      const canonical = new Map();
+      const identities = new Map();
+      const canonicalize = async (value) => {
+        if (canonical.has(value)) return canonical.get(value);
+        const result = await exec("realpath", ["-e", value], { timeout: 5000 });
+        if (result.code !== 0) throw new Error((result.stderr || `Could not canonicalize ${value}`).trim());
+        const path = result.stdout.trim();
+        canonical.set(value, path);
+        return path;
+      };
+      const identityOf = async (value) => {
+        const path = await canonicalize(value);
+        if (identities.has(path)) return identities.get(path);
+        const result = await exec(this.cli, ["identity", "--json", "--project", path], { timeout: 5000 });
+        if (result.code !== 0) throw new Error((result.stderr || `Could not identify ${path}`).trim());
+        const answer = JSON.parse(result.stdout);
+        identities.set(path, answer);
+        return answer;
+      };
+      const found = await runningIn(agents(), panes(), spaces(), folder, identityOf, canonicalize).catch(() => []);
+      if (folder !== this.hereFolder) return;
+      this.runningAgents = found.sort((a, b) => (b.address === this.lastAgent) - (a.address === this.lastAgent));
+    })();
+    try { await this.agentsRefreshing; } finally { this.agentsRefreshing = null; }
     cx.notify();
   }
 
   async refreshFolderIdentities(cx) {
     const folders = [...new Set([...spaces().filter((space) => !space.machine).map((space) => (space.folder ?? "").replace(/\/+$/, "")),
       ...Object.keys(shared("projects.names") ?? {}), ...(shared("projects.pinned") ?? []), ...(shared("projects.auto") ?? [])].filter((folder) => folder && folder !== home()))];
-    for (const folder of folders) {
+    const key = folders.join("\0");
+    if (!this.folderIdentitiesDirty && key === this.folderIdentitiesKey) return;
+    this.folderIdentitiesKey = key;
+    this.folderIdentitiesDirty = false;
+    const answers = await Promise.all(folders.map(async (folder) => {
       try {
         const result = await exec(this.cli, ["identity", "--json", "--project", folder], { timeout: 5000 });
         if (result.code !== 0) throw new Error(result.stderr);
         const answer = JSON.parse(result.stdout);
-        this.folderIdentities.set(folder, { identity: answer.identity, git: answer.git });
+        return [folder, { identity: answer.identity, git: answer.git }];
       } catch {
-        this.folderIdentities.delete(folder);
+        this.folderIdentitiesDirty = true;
+        return [folder, null];
       }
+    }));
+    for (const [folder, identity] of answers) {
+      if (identity) this.folderIdentities.set(folder, identity); else this.folderIdentities.delete(folder);
     }
     cx.notify();
   }
