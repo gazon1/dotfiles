@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { view } from "../../../../docs/tests/mod-view.mjs";
 import { runningIn as realRunningIn } from "./agent-target.js";
@@ -7,6 +10,7 @@ import { dueEditArgs, takeDue } from "./date.js";
 
 const folder = new URL(".", import.meta.url).pathname;
 const moduleURL = new URL("./main.js", import.meta.url);
+const cli = new URL("./todo.mjs", import.meta.url).pathname;
 
 function host(overrides = {}) {
   const notifications = [];
@@ -283,6 +287,48 @@ test("an identity error removes the old value instead of confirming it", async (
   fail = true;
   await mod.refreshFolderIdentities(cx);
   assert.ok(!mod.folderIdentities.has("/work/app"));
+});
+
+test("identity TTL picks up a different repository at the same path", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "over9k-identity-ttl-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const app = path.join(root, "app"), data = path.join(root, "data");
+  const repository = async () => {
+    await fs.mkdir(app, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: app, stdio: "pipe" });
+  };
+  await repository();
+  const { mod } = host({
+    spaces: () => [{ machine: null, folder: app, tabs: [] }],
+    exec: async (command, args) => {
+      if (command === "realpath") return { code: 0, stdout: execFileSync("realpath", ["-e", args[1]], { encoding: "utf8" }).trim(), stderr: "" };
+      if (args[0] === "identity") return { code: 0, stdout: execFileSync(cli, args, { env: { ...process.env, XDG_DATA_HOME: data }, encoding: "utf8" }), stderr: "" };
+      return { code: 1, stdout: "", stderr: "unexpected" };
+    },
+  });
+  mod.cli = cli;
+  mod.cliOk = true;
+  mod.identityTtlMs = 0;
+  mod.folderIdentities = new Map();
+  mod.lists = {};
+  const cx = { notify() {} };
+  await mod.refreshFolderIdentities(cx);
+  const first = mod.folderIdentities.get(app).identity;
+
+  await fs.rm(app, { recursive: true, force: true });
+  const source = path.join(root, "source");
+  await fs.mkdir(source, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: source, stdio: "pipe" });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: source, stdio: "pipe" });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: source, stdio: "pipe" });
+  await fs.writeFile(path.join(source, "README"), "replacement\n");
+  execFileSync("git", ["add", "README"], { cwd: source, stdio: "pipe" });
+  execFileSync("git", ["commit", "-qm", "replacement"], { cwd: source, stdio: "pipe" });
+  execFileSync("git", ["worktree", "add", "-q", "-b", "replacement", app], { cwd: source, stdio: "pipe" });
+  await mod.refreshFolderIdentities(cx);
+  const second = mod.folderIdentities.get(app).identity;
+  assert.notEqual(second, first);
+  assert.equal(mod.projectTargets({}).find((target) => target.folder === app).identity, second);
 });
 
 test("bulk tick uses one CLI mutation per project and keeps projects independent", async () => {
