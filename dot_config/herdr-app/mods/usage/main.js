@@ -6,17 +6,16 @@
 // click opens every limit as a bar; the block's height follows what is shown;
 // a sidebar folded to its rail shows a cell per provider. The reading of the
 // numbers is this repository's own: MiniMax's documented token plan endpoint,
-// and nothing for Command Code, whose account quota has no documented
-// machine-readable source. docs/provider-contracts.md says where each of these
-// comes from.
+// and Command Code's alpha billing routes as CodexBar reads them.
+// docs/provider-contracts.md says where each of these comes from.
 //
-// The MiniMax key is read from the environment of the app, at runtime: it is
-// never written in a mod, a layout or a file of this repository, and it never
-// becomes an argument of a command.
+// The provider keys are read from the environment of the app, at runtime: they
+// are never written in a mod, a layout or a file of this repository, and they
+// never become arguments of a command.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { checking, exec, layout, run, setShared, shared, theme, window } from "herdr";
-import { commandCode, failure, fetchMinimax, merge } from "./providers.js";
+import { checking, exec, layout, run, setShared, settings, shared, theme, window } from "herdr";
+import { failure, fetchCommandCode, fetchMinimax, merge } from "./providers.js";
 import { CELL, LIMIT, ROW, headline, height, left, reason, row, state } from "./display.js";
 
 const BLOCK = "usage";
@@ -46,25 +45,28 @@ export default class Usage extends View {
     this.error = null;
     this.askedAt = 0;
     this.width = 0;
-    this.rail = null;
+    this.rail = this.narrow();
     this.height = 0;
     if (checking()) return;
-    // One timer: it looks at the window, and asks for the numbers when the
-    // window is shown and a minute has passed. The context of a timer is its
-    // own; none is kept here.
-    cx.timer.every(TICK_MS, (cx) => this.tick(cx));
-    // A window that is not shown does not need fresh numbers: the timer starts
-    // them when the window is shown.
-    if (window()?.visible === false) return;
-    this.load(cx);
-  }
-
-  // The poll. A window that is not shown does not need fresh numbers, and the
-  // endpoint is asked no faster than once a minute.
-  tick(cx) {
-    if (window()?.visible === false) return;
-    if (this.askedAt && Date.now() - this.askedAt < POLL_MS) return;
-    this.load(cx);
+    // One task owns the polling. It belongs to this copy of the view and ends
+    // with it. It looks at the window, and asks for the numbers when the
+    // window is shown and a minute has passed. The context is the task's own;
+    // none is kept here.
+    cx.spawn(async (cx) => {
+      try {
+        // The height follows the state from the start, not only after an
+        // answer has come.
+        this.fit();
+        for (;;) {
+          if (window()?.visible !== false && (!this.askedAt || Date.now() - this.askedAt >= POLL_MS)) {
+            await this.load(cx);
+          }
+          await cx.sleep(TICK_MS);
+        }
+      } catch {
+        // The view is closed: the task ends with it.
+      }
+    });
   }
 
   // The numbers, read again. A refresh that fails keeps the numbers that were
@@ -74,29 +76,37 @@ export default class Usage extends View {
     this.loading = true;
     this.askedAt = Date.now();
     this.error = null;
+    // The height follows the state, not only a good answer.
+    this.fit();
     try {
-      const key = await this.key();
-      const minimax = key.reason
-        ? failure("minimax", key.reason, Date.now())
-        : await fetchMinimax(key.value, Date.now(), { after: (ms, cb) => cx.timer.after(ms, () => cb()) });
-      this.results = merge(this.results, [minimax, commandCode()]);
-      this.fit();
+      const [key, commandCodeKey] = await Promise.all([this.key("MINIMAX_API_KEY"), this.key("COMMANDCODE_API_KEY")]);
+      const clock = { after: (ms, cb) => cx.timer.after(ms, () => cb()) };
+      const [minimax, commandCode] = await Promise.all([
+        key.reason
+          ? failure("minimax", key.reason, Date.now())
+          : fetchMinimax(key.value, Date.now(), clock),
+        commandCodeKey.reason
+          ? failure("commandcode", commandCodeKey.reason, Date.now())
+          : fetchCommandCode(commandCodeKey.value, Date.now(), clock),
+      ]);
+      this.results = merge(this.results, [minimax, commandCode]);
     } catch (e) {
       // The numbers stay; the block says that the refresh failed.
       this.error = e?.message ?? String(e);
     } finally {
       this.loading = false;
+      this.fit();
       cx.notify();
     }
   }
 
-  // The MiniMax plan key, from the environment of the app. The shell reads it
-  // there, so it never becomes an argument of a command. A shell that could
-  // not run is not the same as a shell that ran and found nothing.
-  async key() {
+  // A provider key, from the environment of the app. The shell reads it there,
+  // so it never becomes an argument of a command. A shell that could not run is
+  // not the same as a shell that ran and found nothing.
+  async key(name) {
     let r;
     try {
-      r = await exec("sh", ["-c", 'printf %s "$MINIMAX_API_KEY"'], { timeout: KEY_MS });
+      r = await exec("sh", ["-c", `printf %s "$${name}"`], { timeout: KEY_MS });
     } catch {
       return { value: "", reason: "Could not read the environment" };
     }
@@ -159,11 +169,21 @@ export default class Usage extends View {
 
   // The width the block has been given.
   measured(width, cx) {
-    const w = Math.round(width);
+    // The size of an element is in window pixels: the zoom of the window is
+    // taken off, so that the width is the same as the one in the layout.
+    const zoom = Number(settings()?.zoom) || 1;
+    const w = Math.round(width / zoom);
     if (!w || w === this.width) return;
     this.width = w;
     this.fit();
     cx.notify();
+  }
+
+  // The block measures itself in both modes: the width of the sidebar is the
+  // state of the window, not a number read out of the layout file. Both roots
+  // measure, so that the block can leave the rail as well as enter it.
+  measure(el) {
+    return el.on_size_change((size, cx) => this.measured(size.width, cx));
   }
 
   // On its own: one line across the bottom. Each provider's name, its headline
@@ -220,7 +240,7 @@ export default class Usage extends View {
       cells.push(v_flex().h(CELL).flex_none().items_center().justify_center()
         .child(div().max_w_full().truncate().text_size(9.5).text_color(t.dim).child(s.message)));
     }
-    return v_flex().w_full().pt(4).border_t(1).border_color(t.border).bg(t.chrome).children(cells);
+    return this.measure(v_flex().id("usage-rail").w_full().pt(4).border_t(1).border_color(t.border).bg(t.chrome).children(cells));
   }
 
   render() {
@@ -236,7 +256,7 @@ export default class Usage extends View {
     const note = s.kind === "data"
       ? (s.message ? div().w_full().h(ROW).items_center().text_size(10.5).text_color(t.dim).child(s.message) : null)
       : div().w_full().h(ROW).items_center().text_size(11).text_color(t.dim).child(s.message);
-    const root = v_flex().w_full().pt(3).px(10).border_t(1).border_color(t.border).bg(t.chrome).text_size(12.5)
+    const root = v_flex().id("usage-root").w_full().pt(3).px(10).border_t(1).border_color(t.border).bg(t.chrome).text_size(12.5)
       .children(this.rows().map((r, i) => {
         const open = this.open.has(r.key);
         const top = headline(r, this.picked);
@@ -270,8 +290,6 @@ export default class Usage extends View {
               .child(div().w(44).flex_none().flex().justify_end().text_size(10.5).text_color(t.dim).child(l.left != null ? left(l.left) : ""))))));
       }))
       .when(Boolean(note), (el) => el.child(note));
-    // The block measures itself: the width of the sidebar is the state of the
-    // window, not a number read out of the layout file.
-    return root.on_size_change((size, cx) => this.measured(size.width, cx));
+    return this.measure(root);
   }
 }

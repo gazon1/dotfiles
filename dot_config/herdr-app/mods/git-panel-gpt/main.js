@@ -1736,7 +1736,7 @@ export default class GitPanel extends View {
         .when(Boolean(pr.draft), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("draft")))
         // The pull request cannot be merged as it is: GitHub has conflicts with the branch it
         // is compared against.
-        .when(pr.conflict, (el) => el.child(div().id("git-pr-conflict").flex_none.px(5).h(16).flex().items_center().rounded(4)
+        .when(pr.conflict, (el) => el.child(div().id("git-pr-conflict").flex_none().px(5).h(16).flex().items_center().rounded(4)
           .bg(t.ansi1 + "22").text_size(10.5).text_color(t.ansi1)
           .tooltip("This pull request has conflicts with the branch it is compared against")
           .child("conflicts")))

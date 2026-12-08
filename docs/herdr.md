@@ -102,6 +102,12 @@ ChatGPT in the browser that is already open. Every write goes through `mods/git-
 which checks the checkout, the branch and the refs the action was based on before it runs
 anything, and the diff of a file is shown by our own `mods/git-diff`.
 
+`herdr-app check` loads the panel, but it does not reach every line of it: the pull request of a
+branch with conflicts is drawn by a line of code that nothing else runs. That line is drawn by a
+test of its own (`mods/git-panel-gpt/render.test.mjs`), against elements that are a stand-in for
+the app's own, so that a name used where a method belongs - `.flex_none` instead of
+`.flex_none()` - is caught there as it is in the app: the name after it is not a function.
+
 The upstream Git Client ([dougcunha/herdr-mods](https://github.com/dougcunha/herdr-mods/tree/main/git-client-app),
 `mods/git-client`, read at commit `28fcdc9dd08bc4ff67ea22bbf55924c3af9da87c`) was evaluated as a
 replacement and **not adopted** (issue #16). It is good code, and it loads on this app:
@@ -131,25 +137,32 @@ height follows what is shown, and a sidebar folded to its rail shows a cell per 
 
 How the numbers are kept current is this repository's own. The endpoint is asked once a minute,
 never twice at the same time, and never while the window is not shown; a block that was made while
-the window was hidden asks for its numbers as soon as it is shown. A request is given up on after
-ten seconds, headers and body together: that is the deadline of the wait, not a cancellation - the
-app has no `AbortController`, and its own transport gives a request up after thirty seconds - so
-the next poll waits for the running request instead of starting a second one beside it. A
-refresh that fails keeps the numbers that were there and marks them stale instead of emptying the
-block, and says why it failed; a number that is older than fifteen minutes is stale as well. The
-three states of a provider - a quota, an answer without a quota, and a failure to get an answer -
-are shown as three things. The key is read with a five second limit, and a shell that could not
-run is told from a shell that found no key. The block measures its own width, so that the sidebar
-folded to its rail is the state of the window and not a number read out of the layout file.
+the window was hidden asks for its numbers as soon as it is shown. The polling is one task of the
+view (`cx.spawn`), so it ends with the block and holds no context of its own. A request that has
+already begun is not stopped when the window hides - the app cannot cancel it - only the next poll
+waits for the window to come back. A request is given up on after ten seconds, headers and body
+together: that is the deadline of the wait, not a cancellation - the app has no `AbortController`,
+and its own transport gives a request up after thirty seconds - so the next poll waits for the
+running request instead of starting a second one beside it. A refresh that fails keeps the numbers
+that were there and marks them stale instead of emptying the block, and says why it failed; a
+number that is older than fifteen minutes is stale as well. The three states of a provider - a
+quota, an answer without a quota, and a failure to get an answer - are shown as three things. The
+key is read with a five second limit, and a shell that could not run is told from a shell that found
+no key. The block measures its own width in both of its forms, so that the sidebar folded to its
+rail is the state of the window and not a number read out of the layout file, and the block leaves
+the rail again when the sidebar is unfolded. A window whose reset time has passed is left out of
+the row instead of being shown as a minute that is left, and the row says that the quota has reset.
 
 What is read is not Over9k's. Claude, Codex and Gemini are not read at all - this setup has no
 account with them, and their readers would only be dead code. MiniMax is read from its
 documented token plan endpoint, with the plan key the app has in its environment
 (`MINIMAX_API_KEY`): the key is read at runtime, is never written in this repository, and never
-becomes an argument of a command. Command Code has no documented machine-readable source for
-its plan limits, so its row says `Unavailable`: the token usage of a request is not a quota, and
-the private endpoints of the CLI are not a source. What each value is and where it comes from is
-in [provider-contracts.md](provider-contracts.md).
+becomes an argument of a command. Command Code is read from the same alpha billing routes its
+CLI and CodexBar use, with `COMMANDCODE_API_KEY`: the 5-hour and weekly windows come from
+`/alpha/billing/credits`, and the monthly grant is sized by that answer or the subscription's
+plan. These routes have no compatibility promise, so a changed shape is reported instead of
+guessed around. What each value is and where it comes from is in
+[provider-contracts.md](provider-contracts.md).
 
 ## The layout
 

@@ -59,7 +59,22 @@ test("the time left is written as it is read", () => {
   assert.equal(left(30), "1m");
   assert.equal(left(3600 * 3 + 600), "3h 10m");
   assert.equal(left(86400 * 6 + 3600 * 2), "6d 2h");
-  assert.equal(left(-10), "1m");
+  assert.equal(left(-10), "0m");
+  assert.equal(left(0), "0m");
+});
+
+test("a window that ended is not shown as if it were running", () => {
+  const over = { ...ok, limits: [{ label: "5h", usedPercent: 17, resetAt: now - 1000 }] };
+  const r = row(over, now);
+  assert.deepEqual(r.limits, [], "the window that is over is left out");
+  assert.equal(r.ended, true);
+  assert.equal(reason(r), "Quota reset");
+});
+
+test("a window that is still running is kept, and the row is not ended", () => {
+  const r = row(ok, now);
+  assert.equal(r.ended, false);
+  assert.notEqual(reason(r), "Quota reset");
 });
 
 test("a failed refresh keeps its reason beside the old numbers", () => {

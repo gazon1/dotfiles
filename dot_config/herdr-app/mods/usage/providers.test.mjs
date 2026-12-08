@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { MINIMAX_ENDPOINT, commandCode, fetchMinimax, merge, minimax, reset } from "./providers.js";
+import {
+  COMMANDCODE_CREDITS_ENDPOINT,
+  COMMANDCODE_SUBSCRIPTIONS_ENDPOINT,
+  MINIMAX_ENDPOINT,
+  commandCode,
+  commandCodeSubscription,
+  fetchCommandCode,
+  fetchMinimax,
+  merge,
+  minimax,
+  reset,
+} from "./providers.js";
 
 const fixture = name => JSON.parse(readFileSync(new URL(`../../../../docs/tests/fixtures/providers/${name}`, import.meta.url), "utf8"));
 
@@ -35,6 +46,8 @@ const soon = (ms, cb) => {
 
 // The request, with the clock of the tests.
 const quota = (key, now, options = {}) => fetchMinimax(key, now, { after: soon, ...options });
+
+const commandQuota = (key, now, options = {}) => fetchCommandCode(key, now, { after: soon, ...options });
 
 test("the MiniMax endpoint is the documented one", () => {
   assert.equal(MINIMAX_ENDPOINT, "https://www.minimax.io/v1/token_plan/remains");
@@ -275,11 +288,72 @@ test("the key is not in what an error says", async () => {
   assert.ok(!JSON.stringify(offline).includes("secret-key"));
 });
 
-test("Command Code has no documented source and says so", () => {
-  const result = commandCode(Date.now());
-  assert.equal(result.status, "unavailable");
-  assert.equal(result.reason, "Unavailable");
-  assert.deepEqual(result.limits, []);
+test("the Command Code answer becomes the rolling and monthly windows", () => {
+  const credits = fixture("commandcode-credits.json");
+  const subscription = commandCodeSubscription(fixture("commandcode-subscriptions.json"));
+  const now = 1796688000000;
+  const result = commandCode(credits, subscription, now);
+  assert.equal(result.status, "ok");
+  assert.equal(result.provider, "commandcode");
+  assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d", "30d"]);
+  assert.ok(Math.abs(result.limits[0].usedPercent - (0.0235730838 / 14) * 100) < 0.0001);
+  assert.ok(Math.abs(result.limits[1].usedPercent - (13.6003199915 / 35) * 100) < 0.0001);
+  assert.ok(Math.abs(result.limits[2].usedPercent - ((70 - 38.4459491277) / 70) * 100) < 0.0001);
+  assert.equal(result.limits[0].resetAt, 1796765780452);
+  assert.equal(result.limits[2].resetAt, Date.parse("2026-12-25T22:09:01.000Z"));
+});
+
+test("the monthly grant in the answer wins over the plan table", () => {
+  const credits = fixture("commandcode-credits.json");
+  credits.credits.monthlyCreditsGranted = 40;
+  const subscription = commandCodeSubscription(fixture("commandcode-subscriptions.json"));
+  const result = commandCode(credits, subscription, 1796688000000);
+  const monthly = result.limits.find(l => l.label === "30d");
+  assert.ok(Math.abs(monthly.usedPercent - ((40 - 38.4459491277) / 40) * 100) < 0.0001);
+});
+
+test("an unknown plan keeps the rolling windows without a monthly percentage", () => {
+  const credits = fixture("commandcode-credits.json");
+  const result = commandCode(credits, { planId: "not-in-the-table", currentPeriodEnd: null }, 1796688000000);
+  assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
+});
+
+test("an answer without a credits object is malformed", () => {
+  assert.equal(commandCode({ windowLimits: {} }, null, Date.now()).reason, "Malformed response");
+  assert.equal(commandCode(null, null, Date.now()).reason, "Malformed response");
+});
+
+test("Command Code reads credits and subscriptions with the key in the header", async () => {
+  reset();
+  const credits = fixture("commandcode-credits.json");
+  const subscriptions = fixture("commandcode-subscriptions.json");
+  const seen = [];
+  const result = await withFetch((url, options) => {
+    seen.push({ url, options });
+    return Promise.resolve(answer(200, url.endsWith("/credits") ? credits : subscriptions));
+  }, () => commandQuota("secret-key", 1796688000000));
+  assert.equal(result.status, "ok");
+  assert.deepEqual(seen.map(x => x.url).sort(), [COMMANDCODE_CREDITS_ENDPOINT, COMMANDCODE_SUBSCRIPTIONS_ENDPOINT].sort());
+  for (const request of seen) {
+    assert.equal(request.options.headers.Authorization, "Bearer secret-key");
+    assert.ok(!request.url.includes("secret-key"));
+  }
+});
+
+test("a failed subscription lookup keeps the rolling windows", async () => {
+  reset();
+  const credits = fixture("commandcode-credits.json");
+  const result = await withFetch(url => Promise.resolve(url.endsWith("/credits") ? answer(200, credits) : answer(500)),
+    () => commandQuota("secret-key", 1796688000000));
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
+});
+
+test("a rejected Command Code key is an authentication error", async () => {
+  reset();
+  const result = await withFetch(() => Promise.resolve(answer(401)), () => commandQuota("secret-key", 1796688000000));
+  assert.equal(result.status, "error");
+  assert.equal(result.reason, "Authentication error");
 });
 
 test("a refresh that fails keeps the numbers that were there", () => {
@@ -287,7 +361,7 @@ test("a refresh that fails keeps the numbers that were there", () => {
   const now = body.model_remains.find(row => row.model_name === "general").end_time - 1000;
   const good = minimax(body, now);
   const failed = { provider: "minimax", plan: null, status: "error", reason: "Network unavailable", updatedAt: now, limits: [] };
-  const merged = merge([good, commandCode(now)], [failed, commandCode(now)]);
+  const merged = merge([good, commandCode(fixture("commandcode-credits.json"), null, now)], [failed, commandCode(fixture("commandcode-credits.json"), null, now)]);
   assert.equal(merged[0].status, "error");
   assert.equal(merged[0].reason, "Network unavailable");
   assert.equal(merged[0].stale, true);
@@ -309,4 +383,18 @@ test("a failure without numbers before it is only the failure", () => {
   const merged = merge([], [failed]);
   assert.equal(merged[0].reason, "Timed out");
   assert.equal(merged[0].stale, undefined);
+});
+
+test("a second failure keeps the numbers as well", () => {
+  const body = fixture("minimax-remains.json");
+  const now = body.model_remains.find(row => row.model_name === "general").end_time - 1000;
+  const good = minimax(body, now);
+  const failed = { provider: "minimax", status: "error", reason: "Timed out", updatedAt: now, limits: [] };
+  const once = merge([good], [failed]);
+  assert.deepEqual(once[0].limits, good.limits, "the numbers are kept");
+  assert.equal(once[0].stale, true);
+  const twice = merge(once, [failed]);
+  assert.deepEqual(twice[0].limits, good.limits, "the numbers are kept when it fails again");
+  assert.equal(twice[0].stale, true);
+  assert.equal(twice[0].reason, "Timed out");
 });
