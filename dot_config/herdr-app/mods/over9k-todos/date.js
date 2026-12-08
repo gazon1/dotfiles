@@ -60,13 +60,13 @@ function readWhen(token, now) {
   const word = String(token ?? "").toLowerCase();
   const today = startOf(now);
   const current = now.getHours() * 60 + now.getMinutes();
+  if (word === "tonight") return { date: today, at: PARTS.tonight };
   const at = readTime(word);
   if (at) {
     const minutes = Number(at.slice(0, 2)) * 60 + Number(at.slice(3));
     return { date: minutes <= current ? plusDays(today, 1) : today, at };
   }
   if (word === "today") return { date: today, at: null };
-  if (word === "tonight") return { date: today, at: PARTS.tonight };
   if (["tomorrow", "tmr", "tmrw", "tom"].includes(word)) return { date: plusDays(today, 1), at: null };
   if (PARTS[word]) return { date: today, at: PARTS[word] };
   if (word === "nextweek") return { date: plusDays(today, (1 - today.getDay() + 7) % 7 || 7), at: null };

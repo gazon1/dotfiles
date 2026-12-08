@@ -49,6 +49,16 @@ test("a bare hour after a day follows the documented shorthand", () => {
   assert.match(takeDue("ship @fri 24", now).error, /Invalid due time/);
 });
 
+test("tonight stays today even after its nominal time has passed", () => {
+  const evening = new Date(2026, 11, 8, 19, 0), late = new Date(2026, 11, 8, 21, 0);
+  assert.equal(takeDue("ship @tonight", evening).due, "2026-12-08 20:00");
+  assert.equal(takeDue("ship @tonight", late).due, "2026-12-08 20:00");
+  assert.equal(takeDue("ship @20:00", late).due, "2026-12-09 20:00");
+  assert.equal(takeDue("ship @8pm", late).due, "2026-12-09 20:00");
+  assert.equal(takeDue("ship @eod", late).due, "2026-12-09 17:00");
+  assert.equal(takeDue("ship @morning", late).due, "2026-12-09 09:00");
+});
+
 test("invalid 24-hour values are rejected", () => {
   assert.match(takeDue("ship @24:00", now).error, /Invalid due time/);
   assert.match(takeDue("ship @12:60", now).error, /Invalid due time/);

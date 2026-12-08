@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
-import { add, listAll, parseList, readList, resolveProject, serializeList, TodoError } from "./store.mjs";
+import { add, listAll, parseList, readList, resolveIdentity, resolveProject, serializeList, TodoError } from "./store.mjs";
 
 const git = promisify(execFile);
 const cli = fileURLToPath(new URL("./todo.mjs", import.meta.url));
@@ -91,12 +91,38 @@ test("worktrees share one canonical list outside the project", async (t) => {
   assert.equal((await listed(worktree, xdg)).items[0].text, "from the main checkout");
 });
 
+test("replacing a checkout at the same path creates a new identity and cannot reuse the old list", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), dir = path.join(xdg, "over9k", "todos");
+  const app = await repo(root, "app");
+  const first = await resolveProject(app, dir);
+  assert.equal((await runCli(["add", "old task", "--project", app], { xdg })).code, 0);
+  const oldRaw = await fs.readFile(first.path, "utf8");
+
+  await fs.rm(app, { recursive: true, force: true });
+  const replacement = await repo(root, "app");
+  const second = await resolveProject(replacement, dir);
+  assert.notEqual(second.identity, first.identity);
+  assert.notEqual(second.path, first.path);
+  assert.equal((await readList(second)).rawHash, null);
+  assert.match(oldRaw, /old task/);
+  assert.equal(await fs.readFile(first.path, "utf8"), oldRaw);
+  await assert.rejects(() => resolveIdentity(first.identity, dir), /stale/i);
+  const all = await listAll(dir);
+  assert.ok(!all.projects.some((project) => project.identity === first.identity));
+  assert.ok(all.malformed.some((entry) => entry.file === first.file && /stale/i.test(entry.error)));
+
+  assert.equal((await runCli(["add", "new task", "--project", app], { xdg })).code, 0);
+  assert.deepEqual((await readList(second)).items.map((item) => item.text), ["new task"]);
+  assert.match(await fs.readFile(first.path, "utf8"), /old task/);
+});
+
 test("a non-Git folder still has one canonical identity", async (t) => {
   const root = await temp(t), folder = path.join(root, "plain");
   await fs.mkdir(folder);
   const a = await resolveProject(folder, path.join(root, "data"));
   const b = await resolveProject(folder, path.join(root, "data"));
-  assert.equal(a.identity, folder);
+  assert.match(a.identity, /^dir:/);
+  assert.equal(a.identityPath, folder);
   assert.equal(a.path, b.path);
 });
 
@@ -118,8 +144,10 @@ test("a stored identity that does not match the project is refused", async (t) =
   const root = await temp(t), xdg = path.join(root, "data"), dir = path.join(xdg, "over9k", "todos");
   const folder = await repo(root);
   const project = await resolveProject(folder, dir);
+  const other = await repo(path.join(root, "other"), "other");
+  const otherProject = await resolveProject(other, dir);
   await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(project.path, serializeList("/some/other/.git", [{ id: "12345678", done: false, text: "wrong", due: null, doneOn: null }]));
+  await fs.writeFile(project.path, serializeList(otherProject.identity, [{ id: "12345678", done: false, text: "wrong", due: null, doneOn: null }]));
   const before = await fs.readFile(project.path, "utf8");
   await assert.rejects(() => readList(project), /another project/i);
   const result = await runCli(["add", "must not be written", "--project", folder], { xdg });
@@ -383,6 +411,8 @@ test("listAll rejects a file whose name does not match its stored identity", asy
 });
 
 test("malformed ids and lines are reported without discarding the file", () => {
-  assert.throws(() => parseList("<!-- over9k-todos: v1 eA -->\n- [ ] ok <!-- id: x -->\n"), (error) => error instanceof TodoError && /Malformed to-do id/.test(error.message));
-  assert.throws(() => parseList("<!-- over9k-todos: v1 eA -->\n- [ ] ok\nnot markdown\n"), (error) => error instanceof TodoError && error.exitCode === 4);
+  const identity = `git:${Buffer.from("/tmp/project/.git", "utf8").toString("base64url")}:1:1`;
+  const header = `<!-- over9k-todos: v1 ${Buffer.from(identity, "utf8").toString("base64url")} -->`;
+  assert.throws(() => parseList(`${header}\n- [ ] ok <!-- id: x -->\n`), (error) => error instanceof TodoError && /Malformed to-do id/.test(error.message));
+  assert.throws(() => parseList(`${header}\n- [ ] ok\nnot markdown\n`), (error) => error instanceof TodoError && error.exitCode === 4);
 });

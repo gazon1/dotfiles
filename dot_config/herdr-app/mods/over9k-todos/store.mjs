@@ -12,6 +12,7 @@ const run = promisify(execFile);
 const HEADER = /^<!-- over9k-todos: v1 ([A-Za-z0-9_-]+) -->$/;
 const ITEM = /^- \[([ x])\] (.*)$/;
 const ID = /^[A-Za-z0-9_-]{8,128}$/;
+const PROJECT = /^(git|dir):([A-Za-z0-9_-]+):(\d+):(\d+)$/;
 
 export class TodoError extends Error {
   constructor(message, exitCode = 1) {
@@ -25,13 +26,22 @@ export const sha256 = (text) => createHash("sha256").update(text, "utf8").digest
 export const encodeIdentity = (identity) => Buffer.from(identity, "utf8").toString("base64url");
 export const decodeIdentity = (encoded) => Buffer.from(encoded, "base64url").toString("utf8");
 
+function projectLocation(identity) {
+  const match = PROJECT.exec(identity);
+  return match ? { kind: match[1], path: decodeIdentity(match[2]), dev: BigInt(match[3]), ino: BigInt(match[4]) } : null;
+}
+
+function projectIdentity(kind, location, stats) {
+  return `${kind}:${encodeIdentity(location)}:${stats.dev}:${stats.ino}`;
+}
+
 export function dataDir(env = process.env) {
   const base = env.XDG_DATA_HOME || path.join(env.HOME || os.homedir(), ".local", "share");
   return path.join(base, "over9k", "todos");
 }
 
 export function slugForIdentity(identity) {
-  let base = path.basename(identity);
+  let base = path.basename(projectLocation(identity)?.path ?? identity);
   if (base === ".git") base = path.basename(path.dirname(identity));
   return base.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "project";
 }
@@ -91,6 +101,7 @@ export function parseList(raw, expectedIdentity = null) {
   const match = HEADER.exec(lines[0] ?? "");
   if (!match) throw new TodoError("Malformed list: the project identity header is missing.", 4);
   const identity = decodeIdentity(match[1]);
+  if (!projectLocation(identity)) throw new TodoError("Unsupported or legacy project identity; refusing to read the list.", 4);
   if (expectedIdentity !== null && identity !== expectedIdentity) {
     throw new TodoError("The list belongs to another project; refusing to read or write it.", 4);
   }
@@ -132,10 +143,10 @@ async function canonical(folder) {
 async function commonDir(folder) {
   try {
     const { stdout } = await run("git", ["-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    return { identity: await canonical(stdout.trim()), git: true };
+    return { path: await canonical(stdout.trim()), git: true };
   } catch (error) {
     const message = String(error?.stderr || error?.message || error);
-    if (/not a git repository/i.test(message)) return { identity: folder, git: false };
+    if (/not a git repository/i.test(message)) return { path: folder, git: false };
     if (error?.code === "ENOENT") throw new TodoError("Git is required to identify a project; it was not found.", 74);
     throw new TodoError(`Could not resolve the Git common directory: ${message.trim()}`, 74);
   }
@@ -144,12 +155,24 @@ async function commonDir(folder) {
 export async function resolveProject(folder = process.cwd(), dir = dataDir()) {
   const canonicalFolder = await canonical(folder);
   const project = await commonDir(canonicalFolder);
-  return { folder: canonicalFolder, identity: project.identity, git: project.git, slug: slugForIdentity(project.identity), file: filenameForIdentity(project.identity), path: path.join(dir, filenameForIdentity(project.identity)), dataDir: dir };
+  const stats = await fs.stat(project.path, { bigint: true });
+  const identity = projectIdentity(project.git ? "git" : "dir", project.path, stats);
+  return { folder: canonicalFolder, identity, identityPath: project.path, git: project.git, slug: slugForIdentity(identity), file: filenameForIdentity(identity), path: path.join(dir, filenameForIdentity(identity)), dataDir: dir };
+}
+
+async function liveIdentity(identity) {
+  const location = projectLocation(identity);
+  if (!location) throw new TodoError("Unsupported or legacy project identity; refusing to use it.", 4);
+  let stats;
+  try { stats = await fs.stat(location.path, { bigint: true }); }
+  catch { throw new TodoError("The project identity is stale: its filesystem object is gone.", 4); }
+  if (stats.dev !== location.dev || stats.ino !== location.ino) throw new TodoError("The project identity is stale: the filesystem object changed.", 4);
+  return location;
 }
 
 export async function resolveIdentity(identity, dir = dataDir()) {
-  const canonicalIdentity = await canonical(identity);
-  return { identity: canonicalIdentity, slug: slugForIdentity(canonicalIdentity), file: filenameForIdentity(canonicalIdentity), path: path.join(dir, filenameForIdentity(canonicalIdentity)), dataDir: dir };
+  const location = await liveIdentity(identity);
+  return { identity, identityPath: location.path, git: location.kind === "git", slug: slugForIdentity(identity), file: filenameForIdentity(identity), path: path.join(dir, filenameForIdentity(identity)), dataDir: dir };
 }
 
 async function atomicWrite(file, text) {
@@ -221,6 +244,7 @@ export async function listAll(dir = dataDir()) {
     try {
       const raw = await fs.readFile(file, "utf8");
       const { identity, items } = parseList(raw);
+      await liveIdentity(identity);
       if (filenameForIdentity(identity) !== name) throw new TodoError("The list's filename does not match its stored project identity.", 4);
       projects.push({ identity, slug: slugForIdentity(identity), file: name, rawHash: sha256(raw), items });
     } catch (error) {

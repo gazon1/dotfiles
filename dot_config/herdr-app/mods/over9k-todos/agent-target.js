@@ -20,7 +20,7 @@ export async function runningIn(agents, panes, spaces, folder, identityOf, canon
     if (!pane?.cwd || !space || space.machine) continue;
     let cwd, other;
     try { cwd = await canonicalize(pane.cwd); other = await identityOf(pane.cwd); } catch { continue; }
-    if (root.git ? other.git && other.identity === root.identity : under(cwd, root.identity)) found.push(agent);
+    if (root.git ? other.git && other.identity === root.identity : under(cwd, root.identityPath ?? root.identity)) found.push(agent);
   }
   return found;
 }

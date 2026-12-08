@@ -11,11 +11,15 @@ there is no second installer or update mechanism.
 
 ## Project identity
 
-The identity is the canonical Git common directory. Worktrees of one repository
-share a list. The filename is the readable repository name plus a full SHA-256
-of that identity, and every file stores the same identity in its first line. A
-mutation rechecks it under a lock; a malformed file or a different identity is
-refused instead of overwritten.
+The identity is the canonical Git common directory plus its filesystem
+device/inode. Worktrees of one repository share a list, while deleting and
+recreating a checkout at the same path produces a new identity. Non-Git folders
+use the same filesystem identity for the directory itself. The filename is the
+readable repository name plus a full SHA-256 of that identity, and every file
+stores the same identity in its first line. A mutation rechecks it under a lock;
+a malformed, stale or different identity is refused instead of overwritten.
+Path-only identities from the earlier draft are treated as unsupported legacy
+records rather than guessed into the current checkout.
 
 Each task has a stable `id` in its Markdown metadata. Older v1 lists without ids
 stay readable: the first mutation assigns deterministic legacy ids and writes

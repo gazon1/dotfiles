@@ -120,7 +120,7 @@ async function main() {
   if (command === "help") return console.log(HELP);
   if (command === "identity") {
     const target = await project(opts);
-    const answer = { folder: target.folder, identity: target.identity, git: target.git };
+    const answer = { folder: target.folder, identity: target.identity, identityPath: target.identityPath, git: target.git };
     return console.log(opts.json ? JSON.stringify(answer) : `${answer.identity}${answer.git ? " (git)" : ""}`);
   }
   if (command === "list" || command === "ls") {

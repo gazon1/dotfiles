@@ -117,7 +117,7 @@ test("agents match by Git identity across roots, subdirectories, symlinks and wo
   const localSpaces = [{ machine: null, tabs: [{ id: "tab" }] }];
   const identityOf = async (folder) => {
     const project = await resolveProject(folder, path.join(root, "data"));
-    return { identity: project.identity, git: project.git };
+    return { identity: project.identity, identityPath: project.identityPath, git: project.git };
   };
   const found = await runningIn(list, list.map((pane) => ({ terminal: pane.address, tab: pane.tab, cwd: pane.cwd })), localSpaces, path.join(repo, "src"), identityOf, (value) => fs.realpath(value));
   assert.deepEqual(found.map((agent) => agent.address), ["root", "sub", "worktree", "link"]);
@@ -136,7 +136,7 @@ test("non-Git agents still use canonical containment with a path boundary", asyn
   ];
   const identityOf = async (folder) => {
     const project = await resolveProject(folder, path.join(root, "data"));
-    return { identity: project.identity, git: project.git };
+    return { identity: project.identity, identityPath: project.identityPath, git: project.git };
   };
   const found = await runningIn(list, list.map((pane) => ({ terminal: pane.address, tab: pane.tab, cwd: pane.cwd })), [{ machine: null, tabs: [{ id: "tab" }] }], plain, identityOf, (value) => fs.realpath(value));
   assert.deepEqual(found.map((agent) => agent.address), ["sub", "link"]);
