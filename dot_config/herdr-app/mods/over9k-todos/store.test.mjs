@@ -229,6 +229,20 @@ test("an ordinary open descriptor is not proof of a flock", async (t) => {
   assert.equal((await readList(project)).rawHash, null);
 });
 
+test("a descriptor for another lock file is not a lock of this one", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root);
+  const project = await resolveProject(folder, path.join(xdg, "over9k", "todos"));
+  await fs.mkdir(project.dataDir, { recursive: true });
+  await fs.writeFile(`${project.path}.lock`, "");
+  const other = path.join(root, "another.lock");
+  const fd = await fs.open(other, "a+");
+  t.after(() => fd.close());
+  const result = await runCliWithFd(["--locked", "add", "must not land", "--project", folder], fd.fd, { xdg });
+  assert.equal(result.code, 75);
+  assert.match(result.stderr, /process that holds the flock/i);
+  assert.equal((await readList(project)).rawHash, null);
+});
+
 test("malformed lists are rejected and left untouched", async (t) => {
   const root = await temp(t), xdg = path.join(root, "data");
   const folder = await repo(root), dir = path.join(xdg, "over9k", "todos");
