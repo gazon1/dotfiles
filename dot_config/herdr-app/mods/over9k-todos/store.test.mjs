@@ -270,7 +270,10 @@ test("concurrent adds are serialized and every read is a complete Markdown list"
       await new Promise((resolve) => setTimeout(resolve, 2));
     }
   })();
-  const writers = Array.from({ length: 20 }, (_, i) => runCli(["add", `task ${i}`, "--project", folder], { xdg }));
+  // The writers wait for the lock for as long as the test needs: the deadline
+  // of five seconds is the one of a busy machine, and a writer that is refused
+  // for it is not a lost update - that is covered by the test of the deadline.
+  const writers = Array.from({ length: 20 }, (_, i) => runCli(["add", `task ${i}`, "--project", folder], { xdg, extraEnv: { OVER9K_TODOS_LOCK_WAIT_SECONDS: "60" } }));
   const results = await Promise.all(writers);
   finished = true;
   await reader;
@@ -288,15 +291,16 @@ test("concurrent tick, edit and delete operations do not lose or truncate items"
   const folder = await repo(root), project = await resolveProject(folder, dir);
   for (let i = 0; i < 10; i++) assert.equal((await runCli(["add", `task ${i}`, "--project", folder], { xdg })).code, 0);
 
-  const ticks = await Promise.all(Array.from({ length: 10 }, (_, i) => runCli(["done", `task ${i}`, "--project", folder], { xdg })));
+  const wait = { OVER9K_TODOS_LOCK_WAIT_SECONDS: "60" };
+  const ticks = await Promise.all(Array.from({ length: 10 }, (_, i) => runCli(["done", `task ${i}`, "--project", folder], { xdg, extraEnv: wait })));
   assert.deepEqual(ticks.map((result) => result.code), Array(10).fill(0));
   assert.ok((await readList(project)).items.every((item) => item.done));
 
-  const edits = await Promise.all(Array.from({ length: 10 }, (_, i) => runCli(["edit", `task ${i}`, `edited ${i}`, "--project", folder], { xdg })));
+  const edits = await Promise.all(Array.from({ length: 10 }, (_, i) => runCli(["edit", `task ${i}`, `edited ${i}`, "--project", folder], { xdg, extraEnv: wait })));
   assert.deepEqual(edits.map((result) => result.code), Array(10).fill(0));
   assert.deepEqual(new Set((await readList(project)).items.map((item) => item.text)), new Set(Array.from({ length: 10 }, (_, i) => `edited ${i}`)));
 
-  const deletes = await Promise.all(Array.from({ length: 10 }, (_, i) => runCli(["rm", `edited ${i}`, "--project", folder], { xdg })));
+  const deletes = await Promise.all(Array.from({ length: 10 }, (_, i) => runCli(["rm", `edited ${i}`, "--project", folder], { xdg, extraEnv: wait })));
   assert.deepEqual(deletes.map((result) => result.code), Array(10).fill(0));
   assert.deepEqual((await readList(project)).items, []);
 });
