@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   COMMANDCODE_CREDITS_ENDPOINT,
+  COMMANDCODE_SUBSCRIPTION_TIMEOUT_MS,
   COMMANDCODE_SUBSCRIPTIONS_ENDPOINT,
   MINIMAX_ENDPOINT,
   commandCode,
@@ -312,6 +313,27 @@ test("the monthly grant in the answer wins over the plan table", () => {
   assert.ok(Math.abs(monthly.usedPercent - ((40 - 38.4459491277) / 40) * 100) < 0.0001);
 });
 
+test("every supported Command Code plan has its pinned monthly grant", () => {
+  const grants = {
+    "individual-go": 10,
+    "individual-go-v1": 10,
+    "individual-goat": 70,
+    "individual-pro": 30,
+    "individual-pro-v1": 80,
+    "individual-max": 150,
+    "individual-ultra": 300,
+  };
+  const now = 1796688000000;
+  for (const [planId, grant] of Object.entries(grants)) {
+    const credits = fixture("commandcode-credits.json");
+    credits.credits.monthlyCredits = grant / 2;
+    const result = commandCode(credits, { planId, currentPeriodEnd: null }, now);
+    const monthly = result.limits.find(l => l.label === "30d");
+    assert.ok(monthly, `${planId} has a monthly limit`);
+    assert.equal(monthly.usedPercent, 50, planId);
+  }
+});
+
 test("an unknown plan keeps the rolling windows without a monthly percentage", () => {
   const credits = fixture("commandcode-credits.json");
   const result = commandCode(credits, { planId: "not-in-the-table", currentPeriodEnd: null }, 1796688000000);
@@ -392,6 +414,48 @@ test("a failed subscription lookup keeps the rolling windows", async () => {
   const credits = fixture("commandcode-credits.json");
   const result = await withFetch(url => Promise.resolve(url.endsWith("/credits") ? answer(200, credits) : answer(500)),
     () => commandQuota("secret-key", 1796688000000));
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
+});
+
+test("a hanging subscription gives up on its shorter deadline", async () => {
+  reset();
+  const credits = fixture("commandcode-credits.json");
+  const delays = [];
+  const after = (ms, cb) => {
+    delays.push(ms);
+    const t = setTimeout(cb, ms === COMMANDCODE_SUBSCRIPTION_TIMEOUT_MS ? 1 : 1000);
+    return { cancel: () => clearTimeout(t) };
+  };
+  const result = await withFetch(url => url.endsWith("/credits")
+    ? Promise.resolve(answer(200, credits))
+    : new Promise(() => {}), () => commandQuota("secret-key", 1796688000000, { after }));
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
+  assert.ok(delays.includes(COMMANDCODE_SUBSCRIPTION_TIMEOUT_MS));
+  assert.ok(delays.includes(10000));
+  reset();
+});
+
+test("a malformed subscription keeps the rolling windows", async () => {
+  reset();
+  const credits = fixture("commandcode-credits.json");
+  const result = await withFetch(url => Promise.resolve(url.endsWith("/credits")
+    ? answer(200, credits)
+    : answer(200, { success: true, data: { status: "active" } })),
+  () => commandQuota("secret-key", 1796688000000));
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
+});
+
+test("a subscription with an unknown plan keeps the rolling windows", async () => {
+  reset();
+  const credits = fixture("commandcode-credits.json");
+  const subscriptions = { success: true, data: { planId: "not-in-the-table", status: "active", currentPeriodEnd: null } };
+  const result = await withFetch(url => Promise.resolve(url.endsWith("/credits")
+    ? answer(200, credits)
+    : answer(200, subscriptions)),
+  () => commandQuota("secret-key", 1796688000000));
   assert.equal(result.status, "ok");
   assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
 });

@@ -6,7 +6,7 @@ adapter follows.
 
 Checked on 2026-12-07 against MiniMax M Plan documentation, `mmx-cli` 1.0.31,
 `command-code` 1.93.4, and the files those programs wrote on this machine. Command Code was
-checked again on 2026-12-08 against [CodexBar's Command Code notes](https://github.com/steipete/CodexBar/blob/main/docs/command-code.md)
+checked again on 2026-12-08 against [CodexBar's Command Code notes](https://github.com/steipete/CodexBar/blob/fb5adb1a53ef4e30bb6e76405c470d92de2103ac/docs/command-code.md)
 and its billing fetcher, and against the live `/alpha/billing/*` answers from the key in the
 app's environment. Those routes are internal alpha routes with no compatibility promise; they
 are used because they are the source the `cmd` CLI and CodexBar read, but a shape change must be
@@ -204,7 +204,9 @@ already passed is not shown.
 
 The subscriptions answer is `{ "success": true, "data": { "planId", "status",
 "currentPeriodEnd" } }`; `data: null` is the free tier. The plan sizes the monthly grant when
-the credits answer omits `monthlyCreditsGranted`. The table, taken from CodexBar, is:
+the credits answer omits `monthlyCreditsGranted`. The table is pinned to
+[CodexBar's `CommandCodePlanCatalog.swift`](https://github.com/steipete/CodexBar/blob/fb5adb1a53ef4e30bb6e76405c470d92de2103ac/Sources/CodexBarCore/Providers/CommandCode/CommandCodePlanCatalog.swift)
+at commit `fb5adb1a53ef4e30bb6e76405c470d92de2103ac`:
 
 | Plan id | Monthly grant (USD) |
 | --- | ---: |
@@ -215,6 +217,10 @@ the credits answer omits `monthlyCreditsGranted`. The table, taken from CodexBar
 | `individual-max` | 150 |
 | `individual-ultra` | 300 |
 
+These are copied values, not a runtime lookup: a change in CodexBar's current branch cannot
+silently change this adapter. Updating them is a deliberate code and test change tied to a new
+pinned commit.
+
 An unknown plan with no reported grant still shows the 5h and 7d windows, but has no monthly
 percentage. The monthly row's reset is `currentPeriodEnd` when the subscriptions answer has it.
 
@@ -224,7 +230,8 @@ HTTP 401/403 is an authentication error, 429 is rate limited, any other non-2xx 
 provider error, a body that does not parse is malformed, and a request that does not finish
 within ten seconds is timed out. A failed subscriptions lookup does not discard the credits
 answer: the rolling windows still render and the monthly row is omitted unless the credits answer
-carries its own grant.
+carries its own grant. The subscriptions request has a separate two-second deadline and runs
+beside the credits request, so it cannot hold the rolling windows for the full ten seconds.
 
 These are alpha routes with no published compatibility policy. Do not scrape `/usage`, the Studio
 page, or per-request token totals to estimate a plan quota. If the routes change, the adapter

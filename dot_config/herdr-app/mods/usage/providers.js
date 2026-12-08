@@ -22,6 +22,10 @@ export const MINIMAX_ENDPOINT = "https://www.minimax.io/v1/token_plan/remains";
 export const COMMANDCODE_CREDITS_ENDPOINT = "https://api.commandcode.ai/alpha/billing/credits";
 export const COMMANDCODE_SUBSCRIPTIONS_ENDPOINT = "https://api.commandcode.ai/alpha/billing/subscriptions";
 
+// The subscription only enriches the monthly grant. It must not hold the
+// rolling windows behind the full request deadline.
+export const COMMANDCODE_SUBSCRIPTION_TIMEOUT_MS = 2000;
+
 // How long a request may take, the headers and the body together, before it
 // is given up on.
 export const TIMEOUT_MS = 10000;
@@ -43,10 +47,12 @@ const WINDOWS = [
   { label: "7d", percent: "current_weekly_remaining_percent", reset: "weekly_end_time" },
 ];
 
-// The grants CodexBar maps to Command Code plans. The credits answer omits
-// `monthlyCreditsGranted` on this account, so the subscription's plan id is
-// the only way to turn the remaining dollars into a percentage. An unknown
-// plan still gets its 5h and 7d windows; it has no monthly percentage.
+// The grants CodexBar maps to Command Code plans, pinned at commit
+// fb5adb1a53ef4e30bb6e76405c470d92de2103ac in
+// Sources/CodexBarCore/Providers/CommandCode/CommandCodePlanCatalog.swift.
+// The credits answer omits `monthlyCreditsGranted` on this account, so the
+// subscription's plan id is the only way to turn the remaining dollars into a
+// percentage. An unknown plan gets the rolling windows and no monthly percent.
 const COMMANDCODE_GRANTS = {
   "individual-go": 10,
   "individual-go-v1": 10,
@@ -267,7 +273,8 @@ export async function fetchCommandCode(key, now = Date.now(), options = {}) {
   if (typeof after !== "function") throw new Error("fetchCommandCode needs a clock: after(ms, cb)");
   const [credits, subscriptions] = await Promise.all([
     ask("commandcode-credits", COMMANDCODE_CREDITS_ENDPOINT, key, fetchImpl, after, timeoutMs),
-    ask("commandcode-subscriptions", COMMANDCODE_SUBSCRIPTIONS_ENDPOINT, key, fetchImpl, after, timeoutMs),
+    ask("commandcode-subscriptions", COMMANDCODE_SUBSCRIPTIONS_ENDPOINT, key, fetchImpl, after,
+      Math.min(timeoutMs, COMMANDCODE_SUBSCRIPTION_TIMEOUT_MS)),
   ]);
   if (credits.kind !== "body") return failure("commandcode", failureReason(credits), credits.receivedAt);
   const subscription = subscriptions.kind === "body" ? commandCodeSubscription(subscriptions.body) : null;
