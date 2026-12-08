@@ -440,6 +440,17 @@ test("a failed atomic replacement leaves the previous list intact", async (t) =>
   assert.ok(!(await fs.readdir(project.dataDir)).some((name) => name.endsWith(".tmp")));
 });
 
+test("an XDG data directory reached through a symlink still locks and writes", async (t) => {
+  const root = await temp(t), real = path.join(root, "real"), link = path.join(root, "link"), folder = await repo(root, "repo");
+  await fs.mkdir(real, { recursive: true });
+  await fs.symlink(real, link);
+  const result = await runCli(["add", "through symlink", "--project", folder], { xdg: link });
+  assert.equal(result.code, 0, result.stderr);
+  const project = await resolveProject(folder, path.join(link, "over9k", "todos"));
+  assert.equal((await readList(project)).items[0].text, "through symlink");
+  assert.ok(await fs.stat(path.join(real, "over9k", "todos", project.file)));
+});
+
 test("listAll rejects a file whose name does not match its stored identity", async (t) => {
   const root = await temp(t), dir = path.join(root, "data", "over9k", "todos");
   const folder = await repo(root), project = await resolveProject(folder, dir);
