@@ -29,7 +29,7 @@ import * as diff from "./diff.js";
 import * as review from "./review.js";
 import * as syntax from "./syntax.js";
 import * as wrap from "./wrap.js";
-import { guard } from "./git-guard.js";
+import { guard, probe } from "./git-guard.js";
 import FilePicker, { FILE_PICK } from "./file-picker.js";
 import ReviewNotes from "./notes.js";
 
@@ -231,6 +231,12 @@ export default class GitDiff extends View {
       ]);
       head = { branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : null,
         refs: [["HEAD", tip.code === 0 ? tip.stdout.trim() : null]] };
+      try {
+        const at = await probe(req.root, req.on);
+        if (at) head.identity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId ?? null, commonId: at.commonId ?? null, on: req.on ?? null };
+      } catch {
+        // Identity is required for staging; leaving it out makes mutations fail closed.
+      }
       for (const path of fresh.stdout.split("\0").filter(Boolean)) unstaged.files.push({ path, mark: "U" });
       if (!staged.files.length) unstaged.label = "Changes";
       groups = [staged, unstaged];

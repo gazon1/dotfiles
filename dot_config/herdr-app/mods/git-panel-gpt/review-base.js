@@ -60,10 +60,11 @@ export default class BranchPicker {
 
   pick(row) {
     if (!row) return;
-    const { root, on, tab, branch } = this.target;
+    const { root, on, tab, branch, identity } = this.target;
     closeOverlay(this.id);
+    const withId = (e = {}) => (identity ? { ...e, identity } : e);
     if (this.review) request({ root, on, tab, branch, base: row.ref, op: "review-branch" });
-    else if (!row.current) request({ root, on, row, op: "pick-branch", expect: { branch, refs: [[row.ref, row.sha]] } });
+    else if (!row.current) request({ root, on, row, op: "pick-branch", expect: withId({ branch, refs: [[row.ref, row.sha]] }) });
   }
 
   row(t, row, selected) {

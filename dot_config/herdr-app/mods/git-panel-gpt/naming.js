@@ -28,9 +28,11 @@ export default class Naming {
     const p = props(), n = p.naming ?? {};
     const name = this.text.trim();
     if (nameError(name) !== null) return;
-    if (n.what === "tag") ops.request({ op: "tag", root: n.root, on: n.on, name, at: n.at });
+    const identity = n.identity ?? null;
+    const withId = (e = {}) => (identity ? { ...e, identity } : e);
+    if (n.what === "tag") ops.request({ op: "tag", root: n.root, on: n.on, name, at: n.at, expect: withId() });
     // Switching to it is only right while HEAD is still the commit it starts at.
-    else ops.request({ op: "branch", root: n.root, on: n.on, name, at: n.at, go: Boolean(n.go), ...(n.go ? { expect: { refs: [["HEAD", n.at]] } } : {}) });
+    else ops.request({ op: "branch", root: n.root, on: n.on, name, at: n.at, go: Boolean(n.go), ...(n.go ? { expect: withId({ refs: [["HEAD", n.at]] }) } : { expect: withId() }) });
     closeOverlay(p.overlay);
   }
 

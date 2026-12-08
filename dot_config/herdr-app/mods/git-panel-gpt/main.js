@@ -290,7 +290,7 @@ export default class GitPanel extends View {
 
   // Nothing is known about the repository shown: another one is, or none.
   reset() {
-    this.context = null; this.root = null; this.on = null; this.common = null; this.state = null;
+    this.context = null; this.root = null; this.on = null; this.common = null; this.dir = null; this.dirId = null; this.commonId = null; this.identity = null; this.state = null;
     this.status = git.parseStatus(""); this.heads = []; this.remotes = []; this.tags = []; this.stashes = []; this.remoteNames = [];
     this.stats = { staged: {}, unstaged: {} };
     this.commits = []; this.rows = []; this.width = 1; this.index = new Map(); this.pills = new Map();
@@ -416,7 +416,8 @@ export default class GitPanel extends View {
       log = await ask(git.logArgs(limit, Boolean(st.oid)));
       if (this.key() !== context) return;
     }
-    this.root = at.root; this.on = on; this.common = at.common; this.state = at.state; this.error = null;
+    this.root = at.root; this.on = on; this.common = at.common; this.dir = at.dir; this.dirId = at.dirId ?? null; this.commonId = at.commonId ?? null; this.state = at.state; this.error = null;
+    this.identity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId ?? null, commonId: at.commonId ?? null, on: on ?? null };
     this.loadHubCache();
     this.showDraft(JSON.stringify([on ?? null, at.root]));
     this.status = st;
@@ -690,13 +691,20 @@ export default class GitPanel extends View {
 
   // What every request and menu needs to know about the repository as it is shown.
   about() {
-    return { root: this.root, on: this.on, branch: this.status.branch, head: this.status.oid, remotes: this.remoteNames, hub: this.hub?.repo?.url ?? null };
+    return { root: this.root, on: this.on, dir: this.dir ?? null, common: this.common ?? null, branch: this.status.branch, head: this.status.oid, remotes: this.remoteNames, hub: this.hub?.repo?.url ?? null };
+  }
+
+  identityOf() {
+    if (!this.root || !this.dir || !this.common) return null;
+    return { root: this.root, dir: this.dir, common: this.common, dirId: this.dirId ?? null, commonId: this.commonId ?? null, on: this.on ?? null };
   }
 
   // Runs a request, from a button here or left by a menu or a dialog.
   ask(r, cx) {
     if (!this.root) return;
-    const request = { root: this.root, on: this.on, ...r };
+    const identity = this.identityOf();
+    const expect = r.expect ? { ...r.expect, ...(identity ? { identity } : {}) } : (identity ? { identity } : undefined);
+    const request = { root: this.root, on: this.on, ...r, ...(expect ? { expect } : {}) };
     cx.spawn(async (cx) => { await this.act(request, cx); cx.notify(); });
   }
 
@@ -775,6 +783,7 @@ export default class GitPanel extends View {
       target.tab = review.tab;
       target.branch = review.branch;
     }
+    target.identity = this.identityOf();
     openOverlay({ mod: MOD, kind: "dialog", width: 540, height: 430, props: {
       [review ? "reviewBase" : "branchPicker"]: target,
     } });
@@ -795,7 +804,8 @@ export default class GitPanel extends View {
       this.note = { error: `Local branch “${row.branch}” already exists with a different upstream.`, at: Date.now() };
       return;
     }
-    const expect = local && row.remote ? { ...r.expect, refs: [...r.expect.refs, ["refs/heads/" + local.name, local.sha]] } : r.expect;
+    const baseExpect = r.expect ?? (this.identityOf() ? { identity: this.identityOf() } : undefined);
+    const expect = local && row.remote ? { ...baseExpect, refs: [...(baseExpect.refs ?? []), ["refs/heads/" + local.name, local.sha]] } : baseExpect;
     await this.act(row.remote && !local
       ? { ...r, op: "track", name: row.ref, expect }
       : { ...r, op: "switch", branch: local?.name ?? row.name, expect }, cx);
@@ -929,7 +939,7 @@ export default class GitPanel extends View {
   }
 
   menu(m) {
-    const all = { ...this.about(), tab: focused()?.tab, ...m };
+    const all = { ...this.about(), identity: this.identityOf(), tab: focused()?.tab, ...m };
     if (m.kind === "work" || (m.kind === "file" && m.work)) {
       const { staged, unstaged } = this.status;
       all.untrackedOnly = !staged.length && unstaged.every((file) => file.mark === "U");

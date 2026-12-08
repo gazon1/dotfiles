@@ -1,4 +1,7 @@
-// Shared with git-diff. Check the checkout and any refs a write was based on.
+// This file is in two mods, mods/git-panel-gpt and mods/git-diff: a mod's files are its own, so
+// the guard is kept in both rather than imported across the mods.
+// docs/tests/git-guard-parity.test.mjs fails when the two copies drift apart.
+// Check the checkout and any refs a write was based on.
 import { exec } from "herdr";
 
 // Start the shell on the target machine even when the checkout has disappeared.
@@ -11,7 +14,9 @@ cd -P "$1" || exit 1
 dir=$(git rev-parse --absolute-git-dir) || exit 1
 common=$(git rev-parse --git-common-dir) || exit 1
 common=$(cd -P "$common" && pwd -P) || exit 1
-printf '%s\\n' "$top" "$dir" "$common"
+dir_id=$(stat -c '%d:%i' -- "$dir" 2>/dev/null || stat -f '%d:%i' -- "$dir" 2>/dev/null || echo '')
+common_id=$(stat -c '%d:%i' -- "$common" 2>/dev/null || stat -f '%d:%i' -- "$common" 2>/dev/null || echo '')
+printf '%s\n' "$top" "$dir" "$common" "$dir_id" "$common_id"
 for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
   if [ -e "$dir/$f" ]; then echo "$f"; fi
 done`;
@@ -30,18 +35,21 @@ export async function probe(cwd, on) {
     )) return null;
     throw new Error(message || "Could not read the Git checkout");
   }
-  const [root, dir, common, ...rest] = r.stdout.split("\n");
+  const [root, dir, common, dirId, commonId, ...rest] = r.stdout.split("\n");
   if (!root) return null;
-  return { root, dir, common, state: UNDER_WAY[rest.find((line) => UNDER_WAY[line])] ?? null };
+  return { root, dir, common, dirId: dirId || null, commonId: commonId || null, state: UNDER_WAY[rest.find((line) => UNDER_WAY[line])] ?? null };
 }
 
 export async function guard(root, on, git, expect, checkOperation = true) {
-  if (checkOperation) {
-    const at = await probe(root, on);
-    if (!at || at.root !== root) return "This is no longer the same Git checkout";
-    if (at.state) return `${at.state} in progress: finish or abort it in a terminal first`;
-  }
-  if (!expect) return null;
+  const id = expect?.identity;
+  if (!id || id.root !== root || (id.on ?? null) !== (on ?? null) || !id.dir || !id.common) return "This is no longer the same Git checkout";
+  const at = await probe(root, on);
+  if (!at || at.root !== root) return "This is no longer the same Git checkout";
+  if (at.dir !== id.dir || at.common !== id.common) return "This is no longer the same Git checkout";
+  // If filesystem identity was captured, require it to match; a same-path replacement keeps paths but not inode identity.
+  if (id.dirId && at.dirId !== id.dirId) return "This is no longer the same Git checkout";
+  if (id.commonId && at.commonId !== id.commonId) return "This is no longer the same Git checkout";
+  if (checkOperation && at.state) return `${at.state} in progress: finish or abort it in a terminal first`;
   if ("branch" in expect) {
     // --short can say "heads/main" when a tag is called main too.
     const head = await git(["symbolic-ref", "-q", "HEAD"]);
