@@ -268,6 +268,34 @@ test("two clicks on one snapshot cannot both redirect a completion", async (t) =
   assert.equal(after.items[1].done, true);
 });
 
+test("bulk tick and delete are atomic and reject duplicate or missing ids", async (t) => {
+  const root = await temp(t), xdg = path.join(root, "data"), folder = await repo(root);
+  for (const text of ["a", "b", "c", "d"]) assert.equal((await runCli(["add", text, "--project", folder], { xdg })).code, 0);
+  const snapshot = await listed(folder, xdg), ids = Object.fromEntries(snapshot.items.map((item) => [item.text, item.id]));
+  assert.equal((await runCli(["add", "other", "--project", folder], { xdg })).code, 0);
+  const conflict = await runCli(["done-many", ids.a, ids.b, "--expect", snapshot.rawHash, "--project", folder], { xdg });
+  assert.equal(conflict.code, 3);
+  let items = (await listed(folder, xdg)).items;
+  assert.equal(items.find((item) => item.id === ids.a).done, false);
+  assert.equal(items.find((item) => item.id === ids.b).done, false);
+
+  const current = await listed(folder, xdg);
+  assert.equal((await runCli(["done-many", ids.a, ids.b, "--expect", current.rawHash, "--project", folder], { xdg })).code, 0);
+  items = (await listed(folder, xdg)).items;
+  assert.equal(items.find((item) => item.id === ids.a).done, true);
+  assert.equal(items.find((item) => item.id === ids.b).done, true);
+
+  const after = await listed(folder, xdg);
+  const duplicate = await runCli(["done-many", ids.c, ids.c, "--expect", after.rawHash, "--project", folder], { xdg });
+  assert.equal(duplicate.code, 2);
+  const missing = await runCli(["done-many", ids.c, "does-not-exist", "--expect", after.rawHash, "--project", folder], { xdg });
+  assert.equal(missing.code, 2);
+  assert.equal((await listed(folder, xdg)).items.find((item) => item.id === ids.c).done, false);
+
+  assert.equal((await runCli(["rm-many", ids.c, ids.d, "--expect", after.rawHash, "--project", folder], { xdg })).code, 0);
+  assert.deepEqual(new Set((await listed(folder, xdg)).items.map((item) => item.id)), new Set([ids.a, ids.b, items.find((item) => item.text === "other").id]));
+});
+
 test("legacy lists retain tasks and completion times when migrated by a mutation", async (t) => {
   const root = await temp(t), xdg = path.join(root, "data"), dir = path.join(xdg, "over9k", "todos");
   const folder = await repo(root), project = await resolveProject(folder, dir);

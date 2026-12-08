@@ -204,6 +204,7 @@ test("a Markdown refresh replaces the panel's snapshot", async () => {
   mod.cliOk = true;
   mod.cli = "todo.mjs";
   mod.hereFolder = "/work/repo";
+  mod.folderIdentities = new Map();
   mod.lists = { id: { identity: "id", slug: "repo", items: [{ id: "task-id", text: "old", done: false, due: null, doneOn: null }] } };
   await mod.refresh({ notify() {} });
   assert.equal(mod.lists.id.items[0].text, "before");
@@ -240,19 +241,18 @@ test("agent refresh is single-flight and shares identity work", async () => {
   assert.equal(mod.runningAgents.length, 2);
 });
 
-test("folder identities are reused until the folder set changes", async () => {
-  let identities = 0, folders = ["/work/one"];
+test("folder identities are reused until TTL or the folder set changes", async () => {
+  let identities = 0, folders = ["/work/one"], identity = "one";
   const { mod } = host({
     spaces: () => folders.map((folder) => ({ machine: null, folder, tabs: [] })),
     exec: async (_command, args) => {
       identities++;
-      return { code: 0, stdout: JSON.stringify({ identity: args[args.length - 1], git: true }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ identity: identity || args[args.length - 1], git: true }), stderr: "" };
     },
   });
   mod.cli = "todo.mjs";
   mod.folderIdentities = new Map();
-  mod.folderIdentitiesKey = null;
-  mod.folderIdentitiesDirty = true;
+  mod.identityTtlMs = 60_000;
   const cx = { notify() {} };
   await mod.refreshFolderIdentities(cx);
   await mod.refreshFolderIdentities(cx);
@@ -260,6 +260,67 @@ test("folder identities are reused until the folder set changes", async () => {
   folders = ["/work/two"];
   await mod.refreshFolderIdentities(cx);
   assert.equal(identities, 2);
+  assert.ok(!mod.folderIdentities.has("/work/one"));
+
+  identity = "two-replaced";
+  mod.identityTtlMs = 0;
+  await mod.refreshFolderIdentities(cx);
+  assert.equal(mod.folderIdentities.get("/work/two").identity, "two-replaced");
+});
+
+test("an identity error removes the old value instead of confirming it", async () => {
+  let fail = false;
+  const { mod } = host({
+    spaces: () => [{ machine: null, folder: "/work/app", tabs: [] }],
+    exec: async () => fail ? { code: 1, stdout: "", stderr: "not a repository" } : { code: 0, stdout: JSON.stringify({ identity: "old", git: true }), stderr: "" },
+  });
+  mod.cli = "todo.mjs";
+  mod.folderIdentities = new Map();
+  mod.identityTtlMs = 0;
+  const cx = { notify() {} };
+  await mod.refreshFolderIdentities(cx);
+  assert.equal(mod.folderIdentities.get("/work/app").identity, "old");
+  fail = true;
+  await mod.refreshFolderIdentities(cx);
+  assert.ok(!mod.folderIdentities.has("/work/app"));
+});
+
+test("bulk tick uses one CLI mutation per project and keeps projects independent", async () => {
+  const { mod } = host();
+  mod.lists = {
+    p1: { identity: "p1", slug: "one", rawHash: "h1", items: [{ id: "a", text: "a", done: false }, { id: "b", text: "b", done: false }] },
+    p2: { identity: "p2", slug: "two", rawHash: "h2", items: [{ id: "c", text: "c", done: false }, { id: "d", text: "d", done: false }] },
+  };
+  mod.sel = new Map([
+    [JSON.stringify(["p1", "a"]), "a"], [JSON.stringify(["p1", "b"]), "b"],
+    [JSON.stringify(["p2", "c"]), "c"], [JSON.stringify(["p2", "d"]), "d"],
+  ]);
+  const calls = [];
+  mod.mutate = async (command, ids, target) => { calls.push({ command, ids, identity: target.identity }); return target.identity === "p1" ? null : {}; };
+  mod.refresh = async () => {};
+  const run = jobs();
+  mod.tickPicked(run.cx);
+  await run.settle();
+  assert.deepEqual(calls.map((call) => call.identity), ["p1", "p2"]);
+  assert.deepEqual(calls.map((call) => call.command), ["done-many", "done-many"]);
+  assert.deepEqual(calls.map((call) => call.ids.length), [2, 2]);
+});
+
+test("bulk delete uses one CLI mutation per project", async () => {
+  const { mod } = host();
+  mod.lists = {
+    p1: { identity: "p1", slug: "one", rawHash: "h1", items: [{ id: "a", text: "a" }, { id: "b", text: "b" }] },
+    p2: { identity: "p2", slug: "two", rawHash: "h2", items: [{ id: "c", text: "c" }] },
+  };
+  mod.sel = new Map([[JSON.stringify(["p1", "a"]), "a"], [JSON.stringify(["p1", "b"]), "b"], [JSON.stringify(["p2", "c"]), "c"]]);
+  const calls = [];
+  mod.mutate = async (command, ids, target) => { calls.push({ command, ids, identity: target.identity }); return {}; };
+  mod.refresh = async () => {};
+  const run = jobs();
+  mod.deletePicked(run.cx);
+  await run.settle();
+  assert.deepEqual(calls.map((call) => call.command), ["rm-many", "rm-many"]);
+  assert.deepEqual(calls.map((call) => call.ids.length), [2, 1]);
 });
 
 test("the app loads the panel", { skip: hasApp() ? false : "herdr-app is not installed" }, () => {

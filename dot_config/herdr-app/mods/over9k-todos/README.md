@@ -36,8 +36,10 @@ Examples:
 todo.mjs list
 todo.mjs add "fix the parser" --due "2026-12-10 15:00"
 todo.mjs done <id>
+todo.mjs done-many <id> <id>
 todo.mjs edit <id> "fix the parser and add a test"
 todo.mjs rm <id>
+todo.mjs rm-many <id> <id>
 todo.mjs list --all --json
 ```
 
@@ -46,6 +48,13 @@ DIR` targets another local checkout and `--identity ID` uses the canonical
 identity printed by `--json` when the caller has no project folder.
 In the panel, `#project` can target every project already in the store by its
 saved slug, even when that project has no open space.
+
+Folder identities are checked at most once every five minutes. Removing or
+replacing a repository is picked up on the next TTL check; a failed check drops
+the cached identity instead of treating the old value as current.
+
+Bulk done/undo/delete in the panel use one CLI mutation per project, so one
+`--expect`, lock, read and atomic write cover all selected items of that list.
 
 Mutations run under util-linux `flock`, read the latest file, and replace it
 with an atomic rename. Concurrent writers wait for the lock; if it cannot be

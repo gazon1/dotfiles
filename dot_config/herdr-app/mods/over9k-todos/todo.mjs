@@ -5,7 +5,7 @@ import process from "node:process";
 import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { add, clear, dataDir, edit, listAll, readList, remove, resolveIdentity, resolveProject, tick, TodoError } from "./store.mjs";
+import { add, clear, dataDir, edit, listAll, readList, remove, removeMany, resolveIdentity, resolveProject, tick, tickMany, TodoError } from "./store.mjs";
 
 const VERSION = "1.1.0";
 const SELF = fileURLToPath(import.meta.url);
@@ -19,8 +19,11 @@ Commands:
   add <text>           add a to-do (--due "YYYY-MM-DD[ HH:MM]")
   done <id|n|text>     mark one done (id is unambiguous)
   undo <id|n|text>     mark one open
+  done-many <ids...>   mark several done atomically
+  undo-many <ids...>   mark several open atomically
   edit <id|n|text> <text> reword one (--due sets or clears its due date)
   rm <id|n|text>       delete one
+  rm-many <ids...>     delete several atomically
   clear                delete every completed to-do
   info                 show the resolved project identity and file
   identity             show canonical project identity (for agent matching)
@@ -142,6 +145,11 @@ async function main() {
     const done = command === "done" || command === "check";
     return printMutation(await tick(target, selector, done, opts.expect), opts.json, `${done ? "Done" : "Open"}: ${selector}`);
   }
+  if (command === "done-many" || command === "check-many" || command === "undo-many" || command === "uncheck-many") {
+    if (!args.length) throw new TodoError(`Usage: todo.mjs ${command} <ids...>`, 2);
+    const done = command === "done-many" || command === "check-many";
+    return printMutation(await tickMany(target, args, done, opts.expect), opts.json, `${done ? "Done" : "Open"}: ${args.length} items`);
+  }
   if (command === "edit" || command === "reword") {
     const [selector, ...words] = args;
     const text = words.join(" ");
@@ -152,6 +160,10 @@ async function main() {
     const selector = args.join(" ");
     if (!selector) throw new TodoError("Usage: todo.mjs rm <id|n|text>", 2);
     return printMutation(await remove(target, selector, opts.expect), opts.json, `Removed: ${selector}`);
+  }
+  if (command === "rm-many" || command === "delete-many") {
+    if (!args.length) throw new TodoError(`Usage: todo.mjs ${command} <ids...>`, 2);
+    return printMutation(await removeMany(target, args, opts.expect), opts.json, `Removed: ${args.length} items`);
   }
   if (command === "clear") return printMutation(await clear(target, opts.expect), opts.json, "Removed completed to-dos.");
   throw new TodoError(`Unknown command: ${command}`, 2);

@@ -38,8 +38,7 @@ export default class Todos extends View {
     this.agentsRefreshing = null;
     this.runningAgents = [];
     this.folderIdentities = new Map();
-    this.folderIdentitiesKey = null;
-    this.folderIdentitiesDirty = true;
+    this.identityTtlMs = 5 * 60 * 1000;
     try { this.mode = localStorage.getItem("todos.mode") === "all" ? "all" : "here"; } catch { this.mode = "here"; }
     this.filter = null;
     this.editing = null; // { identity, id, text }
@@ -158,18 +157,21 @@ export default class Todos extends View {
   async refreshFolderIdentities(cx) {
     const folders = [...new Set([...spaces().filter((space) => !space.machine).map((space) => (space.folder ?? "").replace(/\/+$/, "")),
       ...Object.keys(shared("projects.names") ?? {}), ...(shared("projects.pinned") ?? []), ...(shared("projects.auto") ?? [])].filter((folder) => folder && folder !== home()))];
-    const key = folders.join("\0");
-    if (!this.folderIdentitiesDirty && key === this.folderIdentitiesKey) return;
-    this.folderIdentitiesKey = key;
-    this.folderIdentitiesDirty = false;
-    const answers = await Promise.all(folders.map(async (folder) => {
+    const present = new Set(folders);
+    for (const folder of this.folderIdentities.keys()) if (!present.has(folder)) this.folderIdentities.delete(folder);
+    const now = Date.now(), ttl = this.identityTtlMs ?? 5 * 60 * 1000;
+    const due = folders.filter((folder) => {
+      const cached = this.folderIdentities.get(folder);
+      return !cached || now - cached.checkedAt >= ttl;
+    });
+    if (!due.length) return;
+    const answers = await Promise.all(due.map(async (folder) => {
       try {
         const result = await exec(this.cli, ["identity", "--json", "--project", folder], { timeout: 5000 });
         if (result.code !== 0) throw new Error(result.stderr);
         const answer = JSON.parse(result.stdout);
-        return [folder, { identity: answer.identity, git: answer.git }];
+        return [folder, { identity: answer.identity, git: answer.git, checkedAt: Date.now() }];
       } catch {
-        this.folderIdentitiesDirty = true;
         return [folder, null];
       }
     }));
@@ -316,12 +318,8 @@ export default class Todos extends View {
       for (const identity of new Set(xs.map((x) => x.identity))) {
         const target = this.lists[identity];
         if (!target) continue;
-        let expected = target.rawHash;
-        for (const x of xs.filter((item) => item.identity === identity && item.done !== on)) {
-          const result = await this.mutate(on ? "done" : "undo", [x.id], { identity, rawHash: expected }, cx);
-          if (!result) break;
-          expected = result.rawHash;
-        }
+        const ids = xs.filter((item) => item.identity === identity && item.done !== on).map((item) => item.id);
+        if (ids.length) await this.mutate(on ? "done-many" : "undo-many", ids, { identity, rawHash: target.rawHash }, cx);
       }
       this.unpick();
       await this.refresh(cx);
@@ -332,12 +330,9 @@ export default class Todos extends View {
     const xs = this.picked();
     cx.spawn(async (cx) => {
       for (const identity of new Set(xs.map((x) => x.identity))) {
-        let expected = this.lists[identity]?.rawHash;
-        for (const x of xs.filter((item) => item.identity === identity)) {
-          const result = await this.mutate("rm", [x.id], { identity, rawHash: expected }, cx);
-          if (!result) break;
-          expected = result.rawHash;
-        }
+        const target = this.lists[identity];
+        const ids = xs.filter((item) => item.identity === identity).map((item) => item.id);
+        if (target && ids.length) await this.mutate("rm-many", ids, { identity, rawHash: target.rawHash }, cx);
       }
       this.unpick();
       await this.refresh(cx);

@@ -264,6 +264,17 @@ export function itemAt(items, selector) {
   throw new TodoError(`No item with that exact text: ${selector}`, 2);
 }
 
+function itemIndexes(items, selectors) {
+  if (!selectors.length) throw new TodoError("Choose at least one item.", 2);
+  const indexes = new Set();
+  for (const selector of selectors) {
+    const index = itemAt(items, selector);
+    if (indexes.has(index)) throw new TodoError(`Duplicate item selector: ${selector}`, 2);
+    indexes.add(index);
+  }
+  return indexes;
+}
+
 export async function add(project, text, due = null, expected) {
   const value = cleanText(text);
   const when = due === "" ? null : due;
@@ -276,6 +287,16 @@ export async function tick(project, selector, done, expected) {
     const index = itemAt(items, selector);
     if (done === items[index].done) return items;
     items[index] = { ...items[index], done, doneOn: done ? stamp() : null };
+    return items;
+  }, expected);
+}
+
+export async function tickMany(project, selectors, done, expected) {
+  return mutate(project, (items) => {
+    for (const index of itemIndexes(items, selectors)) {
+      if (items[index].done === done) continue;
+      items[index] = { ...items[index], done, doneOn: done ? stamp() : null };
+    }
     return items;
   }, expected);
 }
@@ -295,6 +316,13 @@ export async function remove(project, selector, expected) {
   return mutate(project, (items) => {
     items.splice(itemAt(items, selector), 1);
     return items;
+  }, expected);
+}
+
+export async function removeMany(project, selectors, expected) {
+  return mutate(project, (items) => {
+    const indexes = itemIndexes(items, selectors);
+    return items.filter((_, index) => !indexes.has(index));
   }, expected);
 }
 
