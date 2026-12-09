@@ -144,7 +144,7 @@ test("real read() captures identity before replacement during read; real stageHu
     const script = command === "sh" && Array.isArray(args) ? String(args[1] ?? "") : "";
     // probe() uses PROBE script (prints identity lines); guarded() uses GUARDED script (verifies then exec "$@").
     const isGuarded = script.includes("expect_root=$1") && script.includes('exec "$@"');
-    const isProbe = !isGuarded && script.includes("rev-parse --show-toplevel") && script.includes("dir_id=$(stat");
+    const isProbe = !isGuarded && script.includes("rev-parse --show-toplevel") && script.includes("common_id=") && script.includes("printf '%s\n' \"$top\"");
     const isReadFileList = command === "git" && Array.isArray(args) && args.includes("--name-status");
     const isFreshnessDiff = command === "git" && Array.isArray(args) && args.includes("diff") && args.includes("--full-index") && args.includes("-U3");
 
@@ -304,7 +304,7 @@ test("branch race on staging: real stageHunk() refuses after branch switched pos
   const wrappedExec = async (command, args, opts = {}) => {
     const script = command === "sh" && Array.isArray(args) ? String(args[1] ?? "") : "";
     const isGuarded = script.includes("expect_root=$1") && script.includes('exec "$@"');
-    const isProbe = !isGuarded && script.includes("rev-parse --show-toplevel") && script.includes("dir_id=$(stat");
+    const isProbe = !isGuarded && script.includes("rev-parse --show-toplevel") && script.includes("common_id=") && script.includes("printf '%s\n' \"$top\"");
     const isSymbolicRef = command === "git" && Array.isArray(args) && args.includes("symbolic-ref") && args.includes("HEAD");
     const isFreshnessDiff = command === "git" && Array.isArray(args) && args.includes("diff") && args.includes("--full-index") && args.includes("-U3");
 

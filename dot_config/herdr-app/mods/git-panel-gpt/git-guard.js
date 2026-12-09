@@ -14,8 +14,23 @@ cd -P "$1" || exit 1
 dir=$(git rev-parse --absolute-git-dir) || exit 1
 common=$(git rev-parse --git-common-dir) || exit 1
 common=$(cd -P "$common" && pwd -P) || exit 1
-dir_id=$(stat -c '%d:%i' -- "$dir" 2>/dev/null || stat -f '%d:%i' -- "$dir" 2>/dev/null || echo '')
-common_id=$(stat -c '%d:%i' -- "$common" 2>/dev/null || stat -f '%d:%i' -- "$common" 2>/dev/null || echo '')
+# Filesystem identity: dev:ino plus birth time (when available) for the git dirs, plus the
+# common gitdir's stable objects/refs dir identities (stable across normal git operations).
+# This detects same-path replacement even when dir inode is reused and ctime collides (CI).
+# Do NOT use directory ctime (%z/%Z) — it changes on normal git operations.
+dir_core=$(stat -c '%d:%i' -- "$dir" 2>/dev/null || stat -f '%d:%i' -- "$dir" 2>/dev/null || echo '')
+dir_birth=$(stat -c '%W' -- "$dir" 2>/dev/null || stat -f '%B' -- "$dir" 2>/dev/null || echo '')
+common_core=$(stat -c '%d:%i' -- "$common" 2>/dev/null || stat -f '%d:%i' -- "$common" 2>/dev/null || echo '')
+common_birth=$(stat -c '%W' -- "$common" 2>/dev/null || stat -f '%B' -- "$common" 2>/dev/null || echo '')
+obj_stat=$(stat -c '%d:%i' -- "$common/objects" 2>/dev/null || stat -f '%d:%i' -- "$common/objects" 2>/dev/null || echo '')
+refs_stat=$(stat -c '%d:%i' -- "$common/refs" 2>/dev/null || stat -f '%d:%i' -- "$common/refs" 2>/dev/null || echo '')
+if [ -z "$dir_core" ] || [ -z "$common_core" ] || [ -z "$obj_stat" ] || [ -z "$refs_stat" ]; then
+  dir_id=''
+  common_id=''
+else
+  dir_id="$dir_core:$dir_birth"
+  common_id="$common_core:$common_birth|$obj_stat|$refs_stat"
+fi
 printf '%s\n' "$top" "$dir" "$common" "$dir_id" "$common_id"
 for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
   if [ -e "$dir/$f" ]; then echo "$f"; fi
@@ -44,8 +59,23 @@ cd -P "$expect_root" 2>/dev/null || { echo "This is no longer the same Git check
 dir=$(git rev-parse --absolute-git-dir) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
 common=$(git rev-parse --git-common-dir) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
 common=$(cd -P "$common" 2>/dev/null && pwd -P) || { echo "This is no longer the same Git checkout" >&2; exit 90; }
-dir_id=$(stat -c '%d:%i' -- "$dir" 2>/dev/null || stat -f '%d:%i' -- "$dir" 2>/dev/null || echo '')
-common_id=$(stat -c '%d:%i' -- "$common" 2>/dev/null || stat -f '%d:%i' -- "$common" 2>/dev/null || echo '')
+# Filesystem identity: dev:ino plus birth time (when available) for the git dirs, plus the
+# common gitdir's stable objects/refs dir identities (stable across normal git operations).
+# This detects same-path replacement even when dir inode is reused and ctime collides (CI).
+# Do NOT use directory ctime (%z/%Z) — it changes on normal git operations.
+dir_core=$(stat -c '%d:%i' -- "$dir" 2>/dev/null || stat -f '%d:%i' -- "$dir" 2>/dev/null || echo '')
+dir_birth=$(stat -c '%W' -- "$dir" 2>/dev/null || stat -f '%B' -- "$dir" 2>/dev/null || echo '')
+common_core=$(stat -c '%d:%i' -- "$common" 2>/dev/null || stat -f '%d:%i' -- "$common" 2>/dev/null || echo '')
+common_birth=$(stat -c '%W' -- "$common" 2>/dev/null || stat -f '%B' -- "$common" 2>/dev/null || echo '')
+obj_stat=$(stat -c '%d:%i' -- "$common/objects" 2>/dev/null || stat -f '%d:%i' -- "$common/objects" 2>/dev/null || echo '')
+refs_stat=$(stat -c '%d:%i' -- "$common/refs" 2>/dev/null || stat -f '%d:%i' -- "$common/refs" 2>/dev/null || echo '')
+if [ -z "$dir_core" ] || [ -z "$common_core" ] || [ -z "$obj_stat" ] || [ -z "$refs_stat" ]; then
+  dir_id=''
+  common_id=''
+else
+  dir_id="$dir_core:$dir_birth"
+  common_id="$common_core:$common_birth|$obj_stat|$refs_stat"
+fi
 if [ "$top" != "$expect_root" ] || [ "$dir" != "$expect_dir" ] || [ "$common" != "$expect_common" ]; then
   echo "This is no longer the same Git checkout" >&2; exit 90
 fi
