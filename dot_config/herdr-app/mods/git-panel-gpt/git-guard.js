@@ -14,14 +14,28 @@ cd -P "$1" || exit 1
 dir=$(git rev-parse --absolute-git-dir) || exit 1
 common=$(git rev-parse --git-common-dir) || exit 1
 common=$(cd -P "$common" && pwd -P) || exit 1
+# The birth time of a directory, with the precision the filesystem gives it. Whole seconds
+# alone are not enough: a checkout that is replaced at the same path can reuse the inode of
+# the directory it replaces within the same second, and then the identity of the two
+# directories is equal. The sub-second part (%w) tells them apart. On a filesystem without
+# a birth time the seconds (%W) are all there is, and the inode carries the rest.
+stat_birth() {
+  sec=$(stat -c '%W' -- "$1" 2>/dev/null || stat -f '%B' -- "$1" 2>/dev/null || echo '')
+  ns=$(stat -c '%w' -- "$1" 2>/dev/null | cut -d' ' -f2 | sed 's/.*\\.//')
+  case "$ns" in
+    ''|*[!0-9]*) ns='' ;;
+  esac
+  printf '%s' "$sec"
+  if [ -n "$ns" ]; then printf '.%s' "$ns"; fi
+}
 # Filesystem identity: dev:ino plus birth time (when available) for the git dirs, plus the
 # common gitdir's stable objects/refs dir identities (stable across normal git operations).
 # This detects same-path replacement even when dir inode is reused and ctime collides (CI).
 # Do NOT use directory ctime (%z/%Z) — it changes on normal git operations.
 dir_core=$(stat -c '%d:%i' -- "$dir" 2>/dev/null || stat -f '%d:%i' -- "$dir" 2>/dev/null || echo '')
-dir_birth=$(stat -c '%W' -- "$dir" 2>/dev/null || stat -f '%B' -- "$dir" 2>/dev/null || echo '')
+dir_birth=$(stat_birth "$dir")
 common_core=$(stat -c '%d:%i' -- "$common" 2>/dev/null || stat -f '%d:%i' -- "$common" 2>/dev/null || echo '')
-common_birth=$(stat -c '%W' -- "$common" 2>/dev/null || stat -f '%B' -- "$common" 2>/dev/null || echo '')
+common_birth=$(stat_birth "$common")
 obj_stat=$(stat -c '%d:%i' -- "$common/objects" 2>/dev/null || stat -f '%d:%i' -- "$common/objects" 2>/dev/null || echo '')
 refs_stat=$(stat -c '%d:%i' -- "$common/refs" 2>/dev/null || stat -f '%d:%i' -- "$common/refs" 2>/dev/null || echo '')
 if [ -z "$dir_core" ] || [ -z "$common_core" ] || [ -z "$obj_stat" ] || [ -z "$refs_stat" ]; then
@@ -59,14 +73,28 @@ cd -P "$expect_root" 2>/dev/null || { echo "This is no longer the same Git check
 dir=$(git rev-parse --absolute-git-dir) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
 common=$(git rev-parse --git-common-dir) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
 common=$(cd -P "$common" 2>/dev/null && pwd -P) || { echo "This is no longer the same Git checkout" >&2; exit 90; }
+# The birth time of a directory, with the precision the filesystem gives it. Whole seconds
+# alone are not enough: a checkout that is replaced at the same path can reuse the inode of
+# the directory it replaces within the same second, and then the identity of the two
+# directories is equal. The sub-second part (%w) tells them apart. On a filesystem without
+# a birth time the seconds (%W) are all there is, and the inode carries the rest.
+stat_birth() {
+  sec=$(stat -c '%W' -- "$1" 2>/dev/null || stat -f '%B' -- "$1" 2>/dev/null || echo '')
+  ns=$(stat -c '%w' -- "$1" 2>/dev/null | cut -d' ' -f2 | sed 's/.*\\.//')
+  case "$ns" in
+    ''|*[!0-9]*) ns='' ;;
+  esac
+  printf '%s' "$sec"
+  if [ -n "$ns" ]; then printf '.%s' "$ns"; fi
+}
 # Filesystem identity: dev:ino plus birth time (when available) for the git dirs, plus the
 # common gitdir's stable objects/refs dir identities (stable across normal git operations).
 # This detects same-path replacement even when dir inode is reused and ctime collides (CI).
 # Do NOT use directory ctime (%z/%Z) — it changes on normal git operations.
 dir_core=$(stat -c '%d:%i' -- "$dir" 2>/dev/null || stat -f '%d:%i' -- "$dir" 2>/dev/null || echo '')
-dir_birth=$(stat -c '%W' -- "$dir" 2>/dev/null || stat -f '%B' -- "$dir" 2>/dev/null || echo '')
+dir_birth=$(stat_birth "$dir")
 common_core=$(stat -c '%d:%i' -- "$common" 2>/dev/null || stat -f '%d:%i' -- "$common" 2>/dev/null || echo '')
-common_birth=$(stat -c '%W' -- "$common" 2>/dev/null || stat -f '%B' -- "$common" 2>/dev/null || echo '')
+common_birth=$(stat_birth "$common")
 obj_stat=$(stat -c '%d:%i' -- "$common/objects" 2>/dev/null || stat -f '%d:%i' -- "$common/objects" 2>/dev/null || echo '')
 refs_stat=$(stat -c '%d:%i' -- "$common/refs" 2>/dev/null || stat -f '%d:%i' -- "$common/refs" 2>/dev/null || echo '')
 if [ -z "$dir_core" ] || [ -z "$common_core" ] || [ -z "$obj_stat" ] || [ -z "$refs_stat" ]; then
