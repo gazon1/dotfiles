@@ -151,10 +151,9 @@ export async function perform(r) {
   const gstash = (args, opts = {}) => guarded(r.root, r.on, r.expect, !HARMLESS.has(r.op), "git", ["stash", "push", ...args], { timeout: LONG, ...opts });
   // A prompt for a password would wait for ever: nobody is there to answer it.
   const gnet = (args, opts = {}) => guarded(r.root, r.on, r.expect, !HARMLESS.has(r.op), "env", ["GIT_TERMINAL_PROMPT=0", "git", ...args], { timeout: LONG, ...opts });
-  // Read-only helper (no mutation). Used only for pre-checks / informational reads.
-  const gread = (args) => exec("git", ["--literal-pathspecs", ...args], { ...at, timeout: LONG });
   const done = (result, fallback, note) => (result.code === 0 ? (note ? { note } : {}) : { error: complaint(result, fallback) });
   try {
+    // UX pre-check only (clear early error). The authoritative write boundary is guarded().
     const why = await refused(r, git);
     if (why) return { error: why };
     switch (r.op) {

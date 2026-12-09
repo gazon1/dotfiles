@@ -22,16 +22,16 @@ for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISEC
 done`;
 const UNDER_WAY = { "rebase-merge": "Rebase", "rebase-apply": "Rebase", MERGE_HEAD: "Merge", CHERRY_PICK_HEAD: "Cherry-pick", REVERT_HEAD: "Revert", BISECT_LOG: "Bisect" };
 
-// Verify identity and (optionally) operation state, then exec the mutation in the same shell
-// process on the selected target. All values are argv (never interpolated into shell source).
-// This removes the JS-level TOCTOU between a separate guard() probe and a separate write exec().
+// Verify identity, branch/refs, and (optionally) operation state, then exec the mutation in the
+// same shell process on the selected target. All values are argv (never interpolated into shell
+// source). This removes the JS-level TOCTOU between a separate guard() probe and a separate write.
 // Residual window (not adversarially atomic): a filesystem/git-level race remains inside this
 // one script/process after verification and before/during the mutation exec (no JS round-trip).
 const GUARDED = `
 export LC_ALL=C
 unset CDPATH
-expect_root=$1; expect_dir=$2; expect_common=$3; expect_dir_id=$4; expect_common_id=$5; check_op=$6
-shift 6
+expect_root=$1; expect_dir=$2; expect_common=$3; expect_dir_id=$4; expect_common_id=$5; check_op=$6; check_branch=$7; expect_branch=$8; ref_count=$9; ref_count=\${ref_count:-0}
+shift 9
 top=$(git -C "$expect_root" rev-parse --show-toplevel) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
 cd -P "$expect_root" 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
 dir=$(git rev-parse --absolute-git-dir) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
@@ -48,6 +48,43 @@ fi
 if [ "$dir_id" != "$expect_dir_id" ] || [ "$common_id" != "$expect_common_id" ]; then
   echo "This is no longer the same Git checkout" >&2; exit 90
 fi
+if [ "$check_branch" = "1" ]; then
+  head=$(git symbolic-ref -q HEAD 2>/dev/null)
+  head_code=$?
+  if [ $head_code -eq 0 ]; then
+    branch=\${head#refs/heads/}
+  else
+    branch=""
+  fi
+  if [ "$expect_branch" = "__DETACHED__" ]; then
+    if [ $head_code -eq 0 ]; then
+      echo "The branch changed (now \${branch:-no branch}): nothing was done" >&2; exit 90
+    fi
+  else
+    if [ "$branch" != "$expect_branch" ]; then
+      if [ $head_code -eq 0 ]; then
+        echo "The branch changed (now \${branch:-no branch}): nothing was done" >&2; exit 90
+      else
+        echo "The branch changed (now no branch): nothing was done" >&2; exit 90
+      fi
+    fi
+  fi
+fi
+i=0
+while [ "$i" -lt "$ref_count" ]; do
+  ref_name=$1; ref_sha=$2; shift 2
+  now=$(git rev-parse -q --verify "$ref_name" 2>/dev/null)
+  now_code=$?
+  if [ $now_code -eq 0 ]; then
+    found=$now
+  else
+    found=""
+  fi
+  if [ "$found" != "$ref_sha" ]; then
+    echo "$ref_name is not what it was a moment ago: nothing was done" >&2; exit 90
+  fi
+  i=$((i+1))
+done
 if [ "$check_op" = "1" ]; then
   for f in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
     if [ -e "$dir/$f" ]; then
@@ -62,6 +99,7 @@ if [ "$check_op" = "1" ]; then
     fi
   done
 fi
+if [ "\${1:-}" = "--" ]; then shift; fi
 exec "$@"`;
 
 export async function probe(cwd, on) {
@@ -108,12 +146,32 @@ export async function guard(root, on, git, expect, checkOperation = true) {
   return null;
 }
 
-// Run a mutation on the selected target only after identity (and optionally op-state) is verified
-// inside the same sh exec. The command runs in the verified checkout cwd on that same target.
+// Run a mutation on the selected target only after identity, branch/refs expectations, and
+// (optionally) op-state are verified inside the same sh exec. The command runs in the verified
+// checkout cwd on that same target. guard() remains a UX pre-check; this is the write boundary.
 export async function guarded(root, on, expect, checkOperation, command, args, opts = {}) {
   const id = expect?.identity;
   if (!id || id.root !== root || (id.on ?? null) !== (on ?? null) || !id.dir || !id.common || !id.dirId || !id.commonId) {
     return { code: 90, stdout: "", stderr: "This is no longer the same Git checkout" };
   }
-  return await exec("sh", ["-c", GUARDED, "git-guarded", id.root, id.dir, id.common, id.dirId, id.commonId, checkOperation ? "1" : "0", command, ...args], { on, ...opts });
+  const hasBranch = expect && Object.prototype.hasOwnProperty.call(expect, "branch");
+  const expectBranch = hasBranch ? ((expect.branch ?? null) === null ? "__DETACHED__" : String(expect.branch)) : "";
+  const refs = Array.isArray(expect?.refs) ? expect.refs : [];
+  const refArgs = [];
+  for (const pair of refs) {
+    const name = Array.isArray(pair) ? String(pair[0] ?? "") : "";
+    const sha = Array.isArray(pair) ? (pair[1] == null ? "" : String(pair[1])) : "";
+    refArgs.push(name, sha);
+  }
+  return await exec("sh", [
+    "-c", GUARDED, "git-guarded",
+    id.root, id.dir, id.common, id.dirId, id.commonId,
+    checkOperation ? "1" : "0",
+    hasBranch ? "1" : "0",
+    expectBranch,
+    String(refs.length),
+    ...refArgs,
+    "--",
+    command, ...args,
+  ], { on, ...opts });
 }

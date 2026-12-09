@@ -136,6 +136,9 @@ test("real read() captures identity before replacement during read; real stageHu
   let sawReadAfterProbe = false;
   let originalIdentity = null;
   let guardProbeSawOriginal = false;
+  let guardedCalls = 0;
+  let guardedResult = null;
+  let sawFreshnessDiff = false;
 
   const wrappedExec = async (command, args, opts = {}) => {
     const script = command === "sh" && Array.isArray(args) ? String(args[1] ?? "") : "";
@@ -143,6 +146,7 @@ test("real read() captures identity before replacement during read; real stageHu
     const isGuarded = script.includes("expect_root=$1") && script.includes('exec "$@"');
     const isProbe = !isGuarded && script.includes("rev-parse --show-toplevel") && script.includes("dir_id=$(stat");
     const isReadFileList = command === "git" && Array.isArray(args) && args.includes("--name-status");
+    const isFreshnessDiff = command === "git" && Array.isArray(args) && args.includes("diff") && args.includes("--full-index") && args.includes("-U3");
 
     if (isProbe) {
       probeCalls += 1;
@@ -170,10 +174,15 @@ test("real read() captures identity before replacement during read; real stageHu
       swapped = true;
     }
 
+    if (isFreshnessDiff && guardProbeSawOriginal) sawFreshnessDiff = true;
+
     // Guarded mutation exec runs for real against the on-disk (replacement) checkout.
     // Its internal identity check must reject because replacement has different inode identity.
     if (isGuarded) {
-      return await exec(command, args, opts);
+      guardedCalls += 1;
+      const r = await exec(command, args, opts);
+      guardedResult = r;
+      return r;
     }
 
     return await exec(command, args, opts);
@@ -249,18 +258,25 @@ test("real read() captures identity before replacement during read; real stageHu
   assert.equal(backId.on ?? null, capturedIdentity.on ?? null, "identity retained across reselect (on)");
 
   // Real production staging path: call stageHunk() on the real doc.
-  // guard() inside stageHunk() will see the original identity (probe #2 is faked), freshness diff matches.
-  // guarded() runs for real against the swapped replacement and must reject.
+  // guard() inside stageHunk() sees the original identity (probe #2 faked) so the UX pre-check passes;
+  // freshness diff matches; guarded() runs for real against the swapped replacement and must reject.
   const beforeIndex = gitRun(root, env, ["ls-files", "--stage", "--", "f.txt"]);
   const beforeWork = gitRun(root, env, ["status", "--porcelain", "--", "f.txt"]);
 
   v.stageHunk(v.doc, fPatchIndex, cx);
   await cx.settle();
-  // Allow any microtasks/timers used by spawned jobs.
-  await new Promise((resolve) => setTimeout(resolve, 50));
 
-  // The mutation must be rejected and the replacement must be untouched.
-  assert.match(v.actionError ?? "", /no longer the same Git checkout|Git could not apply|changed/i);
+  // Preliminary guard() probe was invoked and returned the original identity, so the pre-check passed.
+  assert.equal(guardProbeSawOriginal, true, "preliminary guard() must see original identity (pre-check passed)");
+  assert.ok(probeCalls >= 2, "read probe + stageHunk guard probe must both run");
+  assert.equal(sawFreshnessDiff, true, "freshness diff ran, proving preliminary guard() allowed stageHunk to proceed");
+  // The authoritative guarded() boundary was actually invoked and rejected the replacement identity.
+  assert.equal(guardedCalls, 1, "guarded() mutation boundary must be invoked exactly once");
+  assert.ok(guardedResult, "guarded() result captured");
+  assert.notEqual(guardedResult.code, 0);
+  assert.match(String(guardedResult.stderr || ""), /no longer the same Git checkout/);
+  // User-visible error surfaced by stageHunk().
+  assert.match(v.actionError ?? "", /no longer the same Git checkout/);
 
   const afterIndex = gitRun(root, env, ["ls-files", "--stage", "--", "f.txt"]);
   const afterWork = gitRun(root, env, ["status", "--porcelain", "--", "f.txt"]);
@@ -269,6 +285,75 @@ test("real read() captures identity before replacement during read; real stageHu
   // Explicitly confirm f.txt was not staged in the replacement.
   const staged = gitRun(root, env, ["diff", "--cached", "--name-only", "--", "f.txt"]);
   assert.equal(staged.trim(), "", "f.txt must not be staged in replacement");
+});
+
+test("branch race on staging: real stageHunk() refuses after branch switched post-precheck (same HEAD/content), index unchanged", async (t) => {
+  const { root, exec, git, put, env } = repo(t, "git-diff-branch-race");
+  put("f.txt", "one\n");
+  git("add", "-A");
+  git("commit", "-m", "First");
+  git("branch", "-M", "main");
+  put("f.txt", "two\n");
+  const head = git("rev-parse", "HEAD");
+  git("branch", "other", head);
+
+  let guardedCalls = 0;
+  let guardProbeCalls = 0;
+  let sawFreshnessDiff = false;
+  let precheckBranchFaked = false;
+  const wrappedExec = async (command, args, opts = {}) => {
+    const script = command === "sh" && Array.isArray(args) ? String(args[1] ?? "") : "";
+    const isGuarded = script.includes("expect_root=$1") && script.includes('exec "$@"');
+    const isProbe = !isGuarded && script.includes("rev-parse --show-toplevel") && script.includes("dir_id=$(stat");
+    const isSymbolicRef = command === "git" && Array.isArray(args) && args.includes("symbolic-ref") && args.includes("HEAD");
+    const isFreshnessDiff = command === "git" && Array.isArray(args) && args.includes("diff") && args.includes("--full-index") && args.includes("-U3");
+
+    if (isProbe) { guardProbeCalls += 1; return await exec(command, args, opts); }
+    // Pre-check (guard()) reads branch before guarded() runs: fake "main" so pre-check passes.
+    if (isSymbolicRef && guardedCalls === 0 && guardProbeCalls >= 2) {
+      precheckBranchFaked = true;
+      return { code: 0, stdout: "refs/heads/main\n", stderr: "" };
+    }
+    if (isFreshnessDiff && precheckBranchFaked) sawFreshnessDiff = true;
+    if (isGuarded) { guardedCalls += 1; return await exec(command, args, opts); }
+    return await exec(command, args, opts);
+  };
+
+  const guardMod = functionsFrom(new URL("./git-guard.js", import.meta.url), { exec: wrappedExec }, ["probe", "guard", "guarded"]);
+  const host = await hostFor(wrappedExec, guardMod.probe, guardMod.guard, guardMod.guarded);
+  const v = await makeView(host);
+  v.req = { root, on: null, source: { kind: "work" } };
+  const cx = makeCx();
+  await v.read(cx, v.req, v.req.source);
+
+  // Real open() builds real staging payload for original branch.
+  const fFile = v.all().find((f) => f.path === "f.txt" && f.group === "unstaged");
+  assert.ok(fFile);
+  v.cur = { group: fFile.group, path: fFile.path };
+  await v.open(cx, true);
+  assert.ok(v.doc?.stage);
+  const idx = v.doc.stage.patches.findIndex(Boolean);
+  assert.ok(idx >= 0);
+  assert.equal(v.doc.stage.expect.branch, "main");
+
+  // Switch actual branch on disk (same HEAD/content) after pre-check will be faked.
+  git("switch", "other");
+  assert.equal(git("symbolic-ref", "--short", "HEAD"), "other");
+  assert.equal(git("rev-parse", "HEAD"), head);
+
+  const beforeIndex = gitRun(root, env, ["ls-files", "--stage", "--", "f.txt"]);
+  const beforeWork = gitRun(root, env, ["status", "--porcelain", "--", "f.txt"]);
+  v.stageHunk(v.doc, idx, cx);
+  await cx.settle();
+
+  assert.equal(precheckBranchFaked, true, "pre-check must observe stale original branch");
+  assert.equal(sawFreshnessDiff, true, "pre-check passed so freshness diff ran");
+  assert.equal(guardedCalls, 1, "guarded() must be authoritative boundary");
+  assert.match(v.actionError ?? "", /The branch changed|no longer the same Git checkout/);
+  assert.equal(gitRun(root, env, ["symbolic-ref", "--short", "HEAD"]), "other");
+  assert.equal(gitRun(root, env, ["ls-files", "--stage", "--", "f.txt"]), beforeIndex, "index unchanged");
+  assert.equal(gitRun(root, env, ["status", "--porcelain", "--", "f.txt"]), beforeWork, "worktree unchanged");
+  assert.equal(gitRun(root, env, ["diff", "--cached", "--name-only", "--", "f.txt"]).trim(), "", "f.txt not staged");
 });
 
 test("real read() keeps staging fail-closed when remote probe fails and never falls back to local target", async (t) => {

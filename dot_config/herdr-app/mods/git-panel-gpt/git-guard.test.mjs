@@ -440,6 +440,121 @@ test("remote mutation uses same execution target for probe and guarded mutation;
   assert.equal(mismatchCalls.some((c) => c.command === "sh" && c.args.some((a) => String(a).includes('exec "$@"'))), false, "guarded mutation must not run on mismatched target");
 });
 
+
+test("ref race: tag moved after UX pre-check but before guarded() mutation is refused (production perform path)", async (t) => {
+  const { root, env, exec, git, head, identity } = await fixture(t);
+  const tagName = "race-tag";
+  git("tag", tagName, head);
+  assert.equal(git("rev-parse", `refs/tags/${tagName}`), head);
+
+  // Move tag to a new commit (new SHA) on disk; we will let the UX pre-check see the OLD SHA,
+  // then guarded() (authoritative, same-exec boundary) must see the NEW SHA on disk and refuse.
+  const moved = (() => {
+    // create a new commit on a side branch then point tag there
+    git("checkout", "-b", "tmp-race");
+    writeFileSync(join(root, "f.txt"), "two\n");
+    git("add", "-A");
+    git("commit", "-m", "Second");
+    const sha = git("rev-parse", "HEAD");
+    git("checkout", "main");
+    git("branch", "-D", "tmp-race");
+    // Move tag to the new commit.
+    git("tag", "-f", tagName, sha);
+    return sha;
+  })();
+  assert.equal(git("rev-parse", `refs/tags/${tagName}`), moved);
+  assert.notEqual(moved, head);
+
+  let guardRefReads = 0;
+  let guardedCalls = 0;
+  const wrappedExec = async (command, args, opts = {}) => {
+    const script = command === "sh" && Array.isArray(args) ? String(args[1] ?? "") : "";
+    const isGuarded = script.includes("expect_root=$1") && script.includes('exec "$@"');
+    // guard() pre-check reads refs via git [...READ, "rev-parse","-q","--verify", name]
+    const isRefRead = command === "git" && Array.isArray(args) && args.includes("rev-parse") && args.includes("--verify") && args.includes(`refs/tags/${tagName}`);
+    if (isRefRead && guardedCalls === 0) {
+      guardRefReads += 1;
+      // Make the UX pre-check see the stale/original SHA so guard() passes.
+      return { code: 0, stdout: head + "\n", stderr: "" };
+    }
+    if (isGuarded) {
+      guardedCalls += 1;
+      // Real guarded() runs against disk: it must detect the moved tag and refuse.
+      return await exec(command, args, opts);
+    }
+    return await exec(command, args, opts);
+  };
+
+  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec: wrappedExec }, ["guard", "probe", "guarded"]);
+  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+
+  const result = await perform({
+    op: "tag-delete",
+    root,
+    on: null,
+    name: tagName,
+    expect: { branch: "main", refs: [[`refs/tags/${tagName}`, head], ["HEAD", head]], identity },
+  });
+
+  assert.ok(guardRefReads >= 1, "UX pre-check must have read the tag ref");
+  assert.equal(guardedCalls, 1, "guarded() must be the authoritative boundary");
+  assert.match(result.error ?? "", /not what it was a moment ago|no longer the same Git checkout/);
+  // Tag must still point to the moved (new) SHA — mutation must not have run.
+  assert.equal(gitRun(root, env, ["rev-parse", `refs/tags/${tagName}`]), moved);
+});
+
+test("branch race: branch switched after UX pre-check but before guarded() mutation is refused (production perform path)", async (t) => {
+  const { root, env, exec, git, head, identity } = await fixture(t);
+  // Create another branch at the same HEAD with same file content.
+  git("branch", "other", head);
+
+  let guardBranchRead = 0;
+  let guardedCalls = 0;
+  const wrappedExec = async (command, args, opts = {}) => {
+    const script = command === "sh" && Array.isArray(args) ? String(args[1] ?? "") : "";
+    const isGuarded = script.includes("expect_root=$1") && script.includes('exec "$@"');
+    // guard() pre-check reads branch via git [...READ, "symbolic-ref","-q","HEAD"]
+    const isSymbolicRef = command === "git" && Array.isArray(args) && args.includes("symbolic-ref") && args.includes("HEAD");
+    if (isSymbolicRef && guardedCalls === 0) {
+      guardBranchRead += 1;
+      // UX pre-check sees original branch.
+      return { code: 0, stdout: "refs/heads/main\n", stderr: "" };
+    }
+    if (isGuarded) {
+      guardedCalls += 1;
+      return await exec(command, args, opts);
+    }
+    return await exec(command, args, opts);
+  };
+
+  // Switch actual on-disk branch after the pre-check would have passed (pre-check is faked above).
+  // We switch before perform() so the real guarded() sees the new branch on disk.
+  git("switch", "other");
+  assert.equal(git("symbolic-ref", "--short", "HEAD"), "other");
+  assert.equal(git("rev-parse", "HEAD"), head);
+
+  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec: wrappedExec }, ["guard", "probe", "guarded"]);
+  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+
+  const result = await perform({
+    op: "tag",
+    root,
+    on: null,
+    name: "should-not-exist",
+    at: head,
+    expect: { branch: "main", refs: [["HEAD", head]], identity },
+  });
+
+  assert.ok(guardBranchRead >= 1, "UX pre-check must have read the branch");
+  assert.equal(guardedCalls, 1, "guarded() must be the authoritative boundary");
+  assert.match(result.error ?? "", /branch changed|no longer the same Git checkout/);
+  // Branch switch must remain; tag must not have been created.
+  assert.equal(gitRun(root, env, ["symbolic-ref", "--short", "HEAD"]), "other");
+  assert.equal(gitRun(root, env, ["tag", "-l", "should-not-exist"]), "");
+});
+
 test("remote identity mismatch is rejected and no mutation runs on the wrong target", async () => {
   const on = "ssh://remote-host";
   const calls = [];
@@ -468,4 +583,174 @@ test("remote identity mismatch is rejected and no mutation runs on the wrong tar
   assert.match(result.error ?? "", /no longer the same Git checkout/);
   assert.equal(calls.some((c) => c.command === "git" && c.args.includes("tag")), false);
   for (const c of calls) assert.equal(c.on, on);
+});
+
+
+test("stash race: stash ref moved after UX pre-check but before guarded() mutation is refused (production perform path)", async (t) => {
+  const { root, env, exec, git, head, identity } = await fixture(t);
+  // Create two stashes so stash@{0} changes identity when one is dropped/pushed.
+  writeFileSync(join(root, "f.txt"), "stash-one\n");
+  git("stash", "push", "-m", "one");
+  writeFileSync(join(root, "f.txt"), "stash-two\n");
+  git("stash", "push", "-m", "two");
+  const stashList = gitRun(root, env, ["stash", "list", "--format=%gd %H %s"]);
+  const lines = stashList.split("\n").filter(Boolean);
+  assert.ok(lines.length >= 2, "need two stashes");
+  // stash@{0} is "two" (latest). Record its SHA.
+  const stash0Sha = gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{0}"]);
+  const stash1Sha = gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{1}"]);
+  assert.notEqual(stash0Sha, stash1Sha);
+
+  let guardRefReads = 0;
+  let guardedCalls = 0;
+  const wrappedExec = async (command, args, opts = {}) => {
+    const script = command === "sh" && Array.isArray(args) ? String(args[1] ?? "") : "";
+    const isGuarded = script.includes("expect_root=$1") && script.includes('exec "$@"');
+    const isRefRead = command === "git" && Array.isArray(args) && args.includes("rev-parse") && args.includes("--verify") && args.includes("stash@{0}");
+    if (isRefRead && guardedCalls === 0) {
+      guardRefReads += 1;
+      // UX pre-check sees the original stash@{0} SHA.
+      return { code: 0, stdout: stash0Sha + "\n", stderr: "" };
+    }
+    if (isGuarded) {
+      guardedCalls += 1;
+      return await exec(command, args, opts);
+    }
+    return await exec(command, args, opts);
+  };
+
+  // Before perform(), mutate real stash stack so stash@{0} now points to former stash@{1}.
+  // (Pre-check ref read is faked above; guarded() will see the real on-disk ref.)
+  git("stash", "drop", "stash@{0}");
+  const newStash0 = gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{0}"]);
+  assert.equal(newStash0, stash1Sha, "stash@{0} should now be the former stash@{1}");
+
+  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec: wrappedExec }, ["guard", "probe", "guarded"]);
+  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+
+  const result = await perform({
+    op: "stash-drop",
+    root,
+    on: null,
+    ref: "stash@{0}",
+    expect: { branch: "main", refs: [["stash@{0}", stash0Sha], ["HEAD", head]], identity },
+  });
+
+  assert.ok(guardRefReads >= 1, "UX pre-check must have read stash ref");
+  assert.equal(guardedCalls, 1, "guarded() must be the authoritative boundary");
+  assert.match(result.error ?? "", /not what it was a moment ago|no longer the same Git checkout/);
+  // The remaining stash (former stash@{1}, now stash@{0}) must still exist — drop must not have run.
+  assert.equal(gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{0}"]), stash1Sha);
+  assert.equal(gitRun(root, env, ["stash", "list"]).split("\n").filter(Boolean).length, 1);
+});
+
+test("guarded() allows mutation when branch/refs/identity are unchanged (production perform path)", async (t) => {
+  const { root, env, exec, git, head, identity } = await fixture(t);
+  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+
+  const result = await perform({
+    op: "tag",
+    root,
+    on: null,
+    name: "ok-tag",
+    at: head,
+    expect: { branch: "main", refs: [["HEAD", head]], identity },
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(gitRun(root, env, ["rev-parse", "refs/tags/ok-tag^{commit}"]), head);
+});
+
+test("guarded() accepts detached HEAD when expect.branch is null and refuses when branch appears (detached->attached race)", async (t) => {
+  const { root, env, exec, git, head } = await fixture(t);
+  git("checkout", "--detach");
+  // symbolic-ref exits non-zero on detached HEAD; confirm detached via rev-parse.
+  const sym = await exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd: root });
+  assert.notEqual(sym.code, 0, "HEAD must be detached");
+  const { probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["probe", "guarded"]);
+  const at = await probe(root, null);
+  const identity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId, commonId: at.commonId, on: null };
+
+  // Positive: detached HEAD mutation allowed when expect.branch is null.
+  const ok = await guarded(root, null, { branch: null, refs: [["HEAD", head]], identity }, false, "git", ["--literal-pathspecs", "tag", "--", "detached-ok", head]);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(gitRun(root, env, ["rev-parse", "refs/tags/detached-ok^{commit}"]), head);
+
+  // Negative: pre-check/expect says detached, but checkout is now on a branch.
+  git("switch", "-c", "rebound");
+  assert.equal(git("symbolic-ref", "--short", "HEAD"), "rebound");
+  const refused = await guarded(root, null, { branch: null, refs: [["HEAD", head]], identity }, false, "git", ["--literal-pathspecs", "tag", "--", "should-not-exist-detached", head]);
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.stderr || "", /branch changed/i);
+  assert.equal(gitRun(root, env, ["tag", "-l", "should-not-exist-detached"]), "");
+});
+
+test("guarded() distinguishes missing ref from existing ref (missing expected stays missing)", async (t) => {
+  const { root, env, exec, git, head, identity } = await fixture(t);
+  const { guard, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "guarded"]);
+  const name = "refs/heads/absent-branch";
+  // Positive: ref is missing and expected missing => mutation allowed.
+  const ok = await guarded(root, null, { branch: "main", refs: [[name, ""], ["HEAD", head]], identity }, false, "git", ["--literal-pathspecs", "tag", "--", "missing-ok", head]);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(gitRun(root, env, ["rev-parse", "refs/tags/missing-ok^{commit}"]), head);
+
+  // Negative: ref exists but was expected missing.
+  git("branch", "absent-branch", head);
+  const refused = await guarded(root, null, { branch: "main", refs: [[name, ""], ["HEAD", head]], identity }, false, "git", ["--literal-pathspecs", "tag", "--", "missing-ref-nope", head]);
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.stderr || "", /not what it was a moment ago/);
+  assert.equal(gitRun(root, env, ["tag", "-l", "missing-ref-nope"]), "");
+});
+
+
+test("stash race: stash ref moved after UX pre-check but before guarded() stash-pop is refused (production perform path)", async (t) => {
+  const { root, env, exec, git, head, identity } = await fixture(t);
+  writeFileSync(join(root, "f.txt"), "stash-one\n");
+  git("stash", "push", "-m", "one");
+  writeFileSync(join(root, "f.txt"), "stash-two\n");
+  git("stash", "push", "-m", "two");
+  const stash0Sha = gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{0}"]);
+  const stash1Sha = gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{1}"]);
+  assert.notEqual(stash0Sha, stash1Sha);
+
+  let guardRefReads = 0;
+  let guardedCalls = 0;
+  const wrappedExec = async (command, args, opts = {}) => {
+    const script = command === "sh" && Array.isArray(args) ? String(args[1] ?? "") : "";
+    const isGuarded = script.includes("expect_root=$1") && script.includes('exec "$@"');
+    const isRefRead = command === "git" && Array.isArray(args) && args.includes("rev-parse") && args.includes("--verify") && args.includes("stash@{0}");
+    if (isRefRead && guardedCalls === 0) {
+      guardRefReads += 1;
+      return { code: 0, stdout: stash0Sha + "\n", stderr: "" };
+    }
+    if (isGuarded) { guardedCalls += 1; return await exec(command, args, opts); }
+    return await exec(command, args, opts);
+  };
+
+  // Mutate real stash stack before perform(): stash@{0} now points to former stash@{1}.
+  git("stash", "drop", "stash@{0}");
+  const newStash0 = gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{0}"]);
+  assert.equal(newStash0, stash1Sha);
+
+  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec: wrappedExec }, ["guard", "probe", "guarded"]);
+  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+
+  const result = await perform({
+    op: "stash-pop",
+    root,
+    on: null,
+    ref: "stash@{0}",
+    expect: { branch: "main", refs: [["stash@{0}", stash0Sha], ["HEAD", head]], identity },
+  });
+
+  assert.ok(guardRefReads >= 1, "UX pre-check must have read stash ref");
+  assert.equal(guardedCalls, 1, "guarded() must be the authoritative boundary");
+  assert.match(result.error ?? "", /not what it was a moment ago|no longer the same Git checkout/);
+  // stash@{0} must still be the former stash@{1} — pop must not have applied/dropped.
+  assert.equal(gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{0}"]), stash1Sha);
+  assert.equal(gitRun(root, env, ["stash", "list"]).split("\n").filter(Boolean).length, 1);
 });
