@@ -57,6 +57,18 @@ test("a path that is no longer a Git checkout refuses a write", async (t) => {
   assert.match(await guard(root, null, at, expect), /no longer the same Git checkout/);
 });
 
+test("a checkout replaced at the same path within the same second is a different checkout", async (t) => {
+  const { root, exec, guard, at, expect } = await fixture(t);
+  // The filesystem can hand the same inode to the directory that replaces the old one, and
+  // the birth time of a directory has the resolution of the filesystem: whole seconds are not
+  // enough to tell the two apart. The identity must still be a different one.
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(root);
+  exec("git", ["init", "-b", "main"], { cwd: root });
+  exec("git", ["commit", "--allow-empty", "-m", "Another repository"], { cwd: root });
+  assert.match(await guard(root, null, at, expect), /no longer the same Git checkout/);
+});
+
 test("a checkout that was replaced by another repository refuses a write", async (t) => {
   const { root, exec, guard, at, expect } = await fixture(t);
   rmSync(root, { recursive: true, force: true });
