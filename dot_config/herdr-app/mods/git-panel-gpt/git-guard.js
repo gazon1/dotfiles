@@ -55,8 +55,10 @@ if [ "$check_branch" = "1" ]; then
   head_code=$?
   if [ $head_code -eq 0 ]; then
     branch=\${head#refs/heads/}
-  else
+  elif [ $head_code -eq 1 ]; then
     branch=""
+  else
+    echo "This is no longer the same Git checkout" >&2; exit 90
   fi
   if [ "$expect_detached" = "1" ]; then
     if [ $head_code -eq 0 ]; then
@@ -137,6 +139,8 @@ export async function guard(root, on, git, expect, checkOperation = true) {
   if ("branch" in expect) {
     // --short can say "heads/main" when a tag is called main too.
     const head = await git(["symbolic-ref", "-q", "HEAD"]);
+    // Exit 1 means detached HEAD; other nonzero means the branch state could not be verified.
+    if (head.code !== 0 && head.code !== 1) return "This is no longer the same Git checkout";
     const branch = head.code === 0 ? head.stdout.trim().replace(/^refs\/heads\//, "") : null;
     if (branch !== (expect.branch ?? null)) return `The branch changed (now ${branch ?? "no branch"}): nothing was done`;
   }

@@ -786,3 +786,44 @@ test("a branch literally named __DETACHED__ is not confused with detached HEAD (
   assert.equal(gitRun(root, env, ["rev-parse", "refs/tags/detached-name-ok^{commit}"]), head);
   assert.equal(gitRun(root, env, ["symbolic-ref", "--short", "HEAD"]), "__DETACHED__");
 });
+
+
+test("symbolic-ref error (exit 128) is fail-closed for detached/attached expectations (no fail-open)", async (t) => {
+  const { root, env, exec, head, identity } = await fixture(t);
+
+  // guard() pre-check: intercept JS-level git call. Exit 128 must NOT be treated as detached.
+  const badExec = async (command, args, opts = {}) => {
+    const isSymbolicRef = command === "git" && Array.isArray(args) && args.includes("symbolic-ref") && args.includes("HEAD");
+    if (isSymbolicRef) return { code: 128, stdout: "", stderr: "fatal: bad object HEAD" };
+    return await exec(command, args, opts);
+  };
+  const { guard } = functionsFrom(source("git-guard"), { exec: badExec }, ["guard"]);
+  const gDetached = await guard(root, null, (args) => badExec("git", args, { cwd: root }), { branch: null, refs: [["HEAD", head]], identity }, false);
+  assert.match(gDetached ?? "", /no longer the same Git checkout/);
+  const gAttached = await guard(root, null, (args) => badExec("git", args, { cwd: root }), { branch: "main", refs: [["HEAD", head]], identity }, false);
+  assert.match(gAttached ?? "", /no longer the same Git checkout/);
+
+  // guarded() boundary: shell runs real git, so make symbolic-ref fail with 128 by corrupting HEAD
+  // while keeping repo identity resolvable (rev-parse --show-toplevel / --absolute-git-dir still work).
+  const headFile = join(root, ".git", "HEAD");
+  const headOrig = readFileSync(headFile, "utf8");
+  writeFileSync(headFile, "ref: refs/heads/ broken\n");
+  t.after(() => { try { writeFileSync(headFile, headOrig); } catch {} });
+  const sym = spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: root, env, encoding: "utf8" });
+  assert.equal(sym.status, 128, "test setup must make symbolic-ref fail with 128");
+
+  const { guarded } = functionsFrom(source("git-guard"), { exec }, ["guarded"]);
+  const detached = await guarded(root, null, { branch: null, refs: [["HEAD", head]], identity }, false, "git", ["--literal-pathspecs", "tag", "--", "must-not-run-detached", head]);
+  assert.notEqual(detached.code, 0);
+  assert.match(detached.stderr || "", /no longer the same Git checkout/);
+  writeFileSync(headFile, headOrig); // restore so tag -l check runs in valid repo
+  assert.equal(gitRun(root, env, ["tag", "-l", "must-not-run-detached"]), "");
+
+  // Attached expected, same broken-HEAD condition.
+  writeFileSync(headFile, "ref: refs/heads/ broken\n");
+  const attached = await guarded(root, null, { branch: "main", refs: [["HEAD", head]], identity }, false, "git", ["--literal-pathspecs", "tag", "--", "must-not-run-attached", head]);
+  assert.notEqual(attached.code, 0);
+  assert.match(attached.stderr || "", /no longer the same Git checkout/);
+  writeFileSync(headFile, headOrig);
+  assert.equal(gitRun(root, env, ["tag", "-l", "must-not-run-attached"]), "");
+});
