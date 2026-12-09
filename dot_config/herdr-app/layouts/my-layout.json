@@ -267,7 +267,7 @@
           "id": "usage",
           "type": "block",
           "content": {
-            "mod": "usage"
+            "mod": "over9k-usage"
           },
           "size": {
             "px": 60
@@ -405,6 +405,20 @@
                                 "child": "files"
                               }
                             }
+                          }
+                        },
+                        {
+                          "id": "timeline",
+                          "type": "block",
+                          "content": {
+                            "mod": "over9k-prompts"
+                          }
+                        },
+                        {
+                          "id": "todo",
+                          "type": "block",
+                          "content": {
+                            "mod": "over9k-todos"
                           }
                         }
                       ],

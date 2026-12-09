@@ -14,6 +14,8 @@ const PANEL_BUTTONS = {
   files: { label: "Files", icon: "mods/files/file.svg", width: 64 },
   changes: { label: "Changes", icon: "mods/changes/changes.svg", width: 86 },
   git: { label: "Git", icon: "mods/git-panel/graph.svg", width: 56 },
+  timeline: { label: "Timeline", icon: "mods/over9k-prompts/timeline.svg", width: 74 },
+  todo: { label: "To-do", icon: "mods/over9k-todos/bot.svg", width: 58 },
 };
 
 // The panels the tab row shows: the ones the layout's panel stack holds, and the ones Herdr's

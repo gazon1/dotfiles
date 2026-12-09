@@ -1,0 +1,7 @@
+{"type": "session", "id": "00000000-0000-4000-8000-000000000004", "version": 3, "timestamp": "2026-01-02T13:00:00.000Z", "cwd": "/home/example/project"}
+{"type": "message", "id": "msg-user-4", "parentId": null, "timestamp": "2026-01-02T13:00:01.000Z", "message": {"role": "user", "content": [{"type": "text", "text": "Start over"}]}}
+{"type": "message", "id": "msg-assistant-4", "parentId": "msg-user-4", "timestamp": "2026-01-02T13:00:02.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "The first attempt."}]}, "model": "model-one"}
+{"type": "model_change", "id": "msg-model-1", "parentId": "msg-assistant-4", "timestamp": "2026-01-02T13:00:03.000Z", "model": "model-two"}
+{"type": "effort_change", "id": "msg-effort-1", "parentId": "msg-model-1", "timestamp": "2026-01-02T13:00:04.000Z", "effort": "high"}
+{"type": "compaction", "id": "msg-compact-1", "parentId": "msg-effort-1", "timestamp": "2026-01-02T13:00:05.000Z", "summary": "A summary of what was done before.", "tokensBefore": 12000}
+{"type": "message", "id": "msg-assistant-5", "parentId": "msg-compact-1", "timestamp": "2026-01-02T13:00:06.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "The second attempt."}]}, "model": "model-two", "usage": {"inputTokens": 10, "outputTokens": 2}}
