@@ -25,8 +25,13 @@ const UNDER_WAY = { "rebase-merge": "Rebase", "rebase-apply": "Rebase", MERGE_HE
 // Verify identity, branch/refs, and (optionally) operation state, then exec the mutation in the
 // same shell process on the selected target. All values are argv (never interpolated into shell
 // source). This removes the JS-level TOCTOU between a separate guard() probe and a separate write.
-// Residual window (not adversarially atomic): a filesystem/git-level race remains inside this
-// one script/process after verification and before/during the mutation exec (no JS round-trip).
+// Boundary (not adversarially atomic): this protects against stale UI requests, checkout
+// replacement, and changes observed before the final in-script verification. A filesystem/git-level
+// race can still occur inside this one shell process after the last check and before/during the
+// mutation exec (no JS round-trip), so this is not absolute atomicity against concurrent external
+// Git commands. For ref-only operations a compare-and-swap (e.g. git update-ref) can be considered
+// case by case, but it must not mechanically replace commands with their own semantics such as
+// git branch -d, stash pop, etc.
 const GUARDED = `
 export LC_ALL=C
 unset CDPATH
