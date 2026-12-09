@@ -1,6 +1,10 @@
 // A deliberately small date language shared by the panel. Storage is always
 // YYYY-MM-DD or YYYY-MM-DD HH:MM; locale only affects display, never parsing.
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const DAY_NAMES = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+// A weekday is a weekday when the whole word says so: "mon" and "monday" are
+// Monday, "monitor" and "monkey" are ordinary words of a task.
+const WEEKDAYS = new Map(DAYS.flatMap((day, index) => [[day, index], [DAY_NAMES[index], index]]));
 const PARTS = { morning: "09:00", noon: "12:00", midday: "12:00", afternoon: "14:00", evening: "18:00", tonight: "20:00", eod: "17:00" };
 const pad = (n) => String(n).padStart(2, "0");
 const startOf = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -50,8 +54,8 @@ function readTime(value, loose = false) {
 }
 
 function weekday(token, now) {
-  const wanted = DAYS.indexOf(token.slice(0, 3));
-  if (wanted < 0) return null;
+  const wanted = WEEKDAYS.get(token);
+  if (wanted === undefined) return null;
   const today = startOf(now);
   return plusDays(today, (wanted - today.getDay() + 7) % 7 || 7);
 }
@@ -174,7 +178,7 @@ export function dateSuggestions(value, now = new Date()) {
     if (/(?:^|\s)@\S+\s+\S*$/.test(value) && /^\d/.test(want)) {
       return ["09:00", "12:00", "15:00", "18:00"].filter((time) => time.startsWith(want)).map((time) => ({ insert: time, label: time, hint: "" }));
     }
-    const words = ["today", "tomorrow", "tonight", "nextweek", "eom", ...DAYS, "09:00", "12:00", "15:00", "18:00"];
+    const words = ["today", "tomorrow", "tonight", "nextweek", "eom", ...DAYS, ...DAY_NAMES, "09:00", "12:00", "15:00", "18:00"];
     return words.filter((word) => word.startsWith(want)).slice(0, 7).map((word) => ({ insert: `@${word}`, label: word, hint: hint(word, now) ?? "" }));
   }
   const following = /(?:^|\s)@\S+\s+(\S*)$/.exec(value);

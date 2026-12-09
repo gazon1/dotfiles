@@ -75,11 +75,12 @@ hidden CLI flag, or an ordinary open file descriptor cannot bypass `flock`.
 not mean the lock is held. Never delete a running process's lock to work around
 contention.
 
-The due-date language is intentionally small: `@today`, `@tomorrow`, weekday
-names, `@nextweek`, `@eom`, `@HH:MM`, `@9am`, `@in2h`, `@in3d`, and explicit
-`@YYYY-MM-DD` dates, optionally followed by a time. Explicit dates are validated
-before storage, and display uses `Intl.DateTimeFormat` rather than changing the
-stored value.
+The due-date language is intentionally small: `@today`, `@tomorrow`, a weekday
+(`@mon` or `@monday`), `@nextweek`, `@eom`, `@HH:MM`, `@9am`, `@in2h`, `@in3d`,
+and explicit `@YYYY-MM-DD` dates, optionally followed by a time. A weekday is
+the whole word: `@monitor` and `@monkey` stay text of the task. Explicit dates
+are validated before storage, and display uses `Intl.DateTimeFormat` rather
+than changing the stored value.
 
 After a day or weekday, a bare hour is also accepted: `0` is midnight, `1–7`
 mean 13:00–19:00, `8–12` stay in the morning/noon, and `13–23` use 24-hour time.

@@ -69,6 +69,34 @@ test("an @word that is not a date stays task text", () => {
   assert.deepEqual(takeDue("mail @ops @tomorrow", now), { text: "mail @ops", due: "2026-12-09", matched: true });
 });
 
+test("a weekday is a whole word, and only that", () => {
+  // 2026-12-08 is a Tuesday, so every day comes after it.
+  const days = [
+    ["sun", "sunday", "2026-12-13"],
+    ["mon", "monday", "2026-12-14"],
+    ["tue", "tuesday", "2026-12-15"],
+    ["wed", "wednesday", "2026-12-09"],
+    ["thu", "thursday", "2026-12-10"],
+    ["fri", "friday", "2026-12-11"],
+    ["sat", "saturday", "2026-12-12"],
+  ];
+  for (const [short, full, due] of days) {
+    assert.deepEqual(takeDue(`ship @${short}`, now), { text: "ship", due, matched: true }, short);
+    assert.deepEqual(takeDue(`ship @${full}`, now), { text: "ship", due, matched: true }, full);
+    // The word only starts like a day: it is an ordinary word of the task.
+    const word = `${short}itor`;
+    assert.deepEqual(takeDue(`Check @${word} logs`, now), { text: `Check @${word} logs`, due: null, matched: false }, word);
+    const longer = `${full}ish`;
+    assert.deepEqual(takeDue(`Check @${longer} logs`, now), { text: `Check @${longer} logs`, due: null, matched: false }, longer);
+  }
+});
+
+test("a word that starts like a day keeps the task text intact", () => {
+  for (const word of ["monitor", "monkey", "tuesdayish", "wednesdaywar", "thursdaynight", "fridaynight", "saturdaycare", "sundaybest"]) {
+    assert.deepEqual(takeDue(`Check @${word} logs`, now), { text: `Check @${word} logs`, due: null, matched: false }, word);
+  }
+});
+
 test("date suggestions stay within the small documented vocabulary", () => {
   assert.deepEqual(dateSuggestions("@to", now).map((entry) => entry.label), ["today", "tomorrow", "tonight"]);
   assert.ok(dateSuggestions("@fr", now).some((entry) => entry.label === "fri"));
