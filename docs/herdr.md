@@ -98,9 +98,13 @@ these files are tracked here and must not be dropped.
 `mods/git-panel-gpt` is the Git UI of this setup: the repository of the focused pane, its
 history, its branches, remotes, tags, stashes and worktrees, what is not committed yet, the pull
 requests of the repository with their checks and their runs, and the review of a pull request by
-ChatGPT in the browser that is already open. Every write goes through `mods/git-panel-gpt/ops.js`,
-which checks the checkout, the branch and the refs the action was based on before it runs
-anything, and the diff of a file is shown by our own `mods/git-diff`.
+ChatGPT in the browser that is already open. Every write of the panel goes through
+`mods/git-panel-gpt/ops.js`, which checks the checkout, the branch and the refs the action was
+based on before it runs anything. The staging of a hunk in our own `mods/git-diff` is the other
+write, and it uses its own copy of the same check. The diff of a file is shown by `mods/git-diff`.
+
+The Git backend stays in the JavaScript of the mods. Moving it to a standalone program was
+evaluated and refused; the measurement is in [git-backend.md](git-backend.md).
 
 `herdr-app check` loads the panel, but it does not reach every line of it: the pull request of a
 branch with conflicts is drawn by a line of code that nothing else runs. That line is drawn by a
@@ -228,9 +232,12 @@ key cannot be sent from the outside.
 
 ## Platform and dependencies
 
-The app is Herdr app 0.1.20. The API it offers is the one of that version: `AGENTS.md` and
-`herdr.d.ts` in `~/.config/herdr-app` are shipped by the app and describe the mod API it supports.
-They are not copied into this repository, so that the types never go stale against the app.
+The app this repository is written for is Herdr app 0.1.20: the mods are pinned to it. The API
+it offers is the one of that version: `AGENTS.md` and `herdr.d.ts` in `~/.config/herdr-app` are
+shipped by the app and describe the mod API it supports. They are not copied into this repository,
+so that the types never go stale against the app. A machine may run a newer app - the measurement
+in [git-backend.md](git-backend.md) was made on 0.1.21 - and then it is that newer pair of files
+that describes the API it offers.
 
 External programs that are needed:
 
@@ -242,6 +249,16 @@ External programs that are needed:
 | `gh` | the GitHub mod: pull requests, issues, worktrees |
 | `python3` | herdr-pkg, and the HTML preview of the editor |
 | `setsid`, GNU coreutils (`mv -T -n`, `cp --attributes-only`, `readlink -n`, `stat`) | the search process group and the file operations |
+
+The Git panel needs `git`, a shell (`sh`) and the utilities it calls on the machine **of the
+project**: `stat`, `cut` and `sed` (the guard), `find` (the repositories under a folder), `head`
+(that same `find` pipeline, GNU coreutils) and `env` (the network operations, `fetch`, `pull` and
+`push`, which run `env GIT_TERMINAL_PROMPT=0 git ...`). The Git diff adds `awk` (the context of a
+gap: `git cat-file blob ... | LC_ALL=C awk ...`). That is the whole of it: the Git backend runs
+in the JavaScript of the mods, in the app itself. A
+standalone helper in Python or Node was evaluated and refused: it would need its runtime on every
+remote machine, and nothing in this setup can put one there. What was measured is in
+[git-backend.md](git-backend.md).
 
 The Explorer does its file operations itself, in shell (`mods/file-explorer/scripts/*.sh`): copy,
 move and make, with a staging folder of its own and a rollback that puts the file back where it
