@@ -754,3 +754,35 @@ test("stash race: stash ref moved after UX pre-check but before guarded() stash-
   assert.equal(gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{0}"]), stash1Sha);
   assert.equal(gitRun(root, env, ["stash", "list"]).split("\n").filter(Boolean).length, 1);
 });
+
+
+test("a branch literally named __DETACHED__ is not confused with detached HEAD (sentinel collision regression)", async (t) => {
+  const { root, env, exec, git, head } = await fixture(t);
+  // Create and check out a branch whose name is the old detached sentinel.
+  git("branch", "__DETACHED__", head);
+  git("switch", "__DETACHED__");
+  assert.equal(git("symbolic-ref", "--short", "HEAD"), "__DETACHED__");
+
+  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
+  const at = await probe(root, null);
+  const identity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId, commonId: at.commonId, on: null };
+
+  // guarded() must allow a mutation when the real branch is literally named "__DETACHED__".
+  const result = await performLike();
+  async function performLike() {
+    const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+    return await perform({
+      op: "tag",
+      root,
+      on: null,
+      name: "detached-name-ok",
+      at: head,
+      expect: { branch: "__DETACHED__", refs: [["HEAD", head]], identity },
+    });
+  }
+
+  assert.equal(result.error, undefined);
+  assert.equal(gitRun(root, env, ["rev-parse", "refs/tags/detached-name-ok^{commit}"]), head);
+  assert.equal(gitRun(root, env, ["symbolic-ref", "--short", "HEAD"]), "__DETACHED__");
+});

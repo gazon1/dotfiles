@@ -30,8 +30,10 @@ const UNDER_WAY = { "rebase-merge": "Rebase", "rebase-apply": "Rebase", MERGE_HE
 const GUARDED = `
 export LC_ALL=C
 unset CDPATH
-expect_root=$1; expect_dir=$2; expect_common=$3; expect_dir_id=$4; expect_common_id=$5; check_op=$6; check_branch=$7; expect_branch=$8; ref_count=$9; ref_count=\${ref_count:-0}
+expect_root=$1; expect_dir=$2; expect_common=$3; expect_dir_id=$4; expect_common_id=$5; check_op=$6; check_branch=$7; expect_detached=$8; expect_branch=$9
 shift 9
+ref_count=\${1:-0}
+shift 1
 top=$(git -C "$expect_root" rev-parse --show-toplevel) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
 cd -P "$expect_root" 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
 dir=$(git rev-parse --absolute-git-dir) 2>/dev/null || { echo "This is no longer the same Git checkout" >&2; exit 90; }
@@ -56,7 +58,7 @@ if [ "$check_branch" = "1" ]; then
   else
     branch=""
   fi
-  if [ "$expect_branch" = "__DETACHED__" ]; then
+  if [ "$expect_detached" = "1" ]; then
     if [ $head_code -eq 0 ]; then
       echo "The branch changed (now \${branch:-no branch}): nothing was done" >&2; exit 90
     fi
@@ -155,7 +157,8 @@ export async function guarded(root, on, expect, checkOperation, command, args, o
     return { code: 90, stdout: "", stderr: "This is no longer the same Git checkout" };
   }
   const hasBranch = expect && Object.prototype.hasOwnProperty.call(expect, "branch");
-  const expectBranch = hasBranch ? ((expect.branch ?? null) === null ? "__DETACHED__" : String(expect.branch)) : "";
+  const expectDetached = hasBranch && (expect.branch ?? null) === null;
+  const expectBranch = hasBranch && !expectDetached ? String(expect.branch) : "";
   const refs = Array.isArray(expect?.refs) ? expect.refs : [];
   const refArgs = [];
   for (const pair of refs) {
@@ -168,6 +171,7 @@ export async function guarded(root, on, expect, checkOperation, command, args, o
     id.root, id.dir, id.common, id.dirId, id.commonId,
     checkOperation ? "1" : "0",
     hasBranch ? "1" : "0",
+    expectDetached ? "1" : "0",
     expectBranch,
     String(refs.length),
     ...refArgs,
