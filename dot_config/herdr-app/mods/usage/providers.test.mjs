@@ -17,6 +17,25 @@ import {
 
 const fixture = name => JSON.parse(readFileSync(new URL(`../../../../docs/tests/fixtures/providers/${name}`, import.meta.url), "utf8"));
 
+// One moment for the whole file. The tests never read the wall clock: the
+// answer of an endpoint is read when it arrives, and the windows of that
+// answer are compared with the moment the answer arrived, so that moment has
+// to be one the test chose. A test therefore says the same thing on every
+// day of the year.
+const NOW = 1796688000000;
+
+// The captured answer's windows have ended by then, and the code reads a
+// window that ended before the answer arrived as gone. A test that asks about
+// a live plan therefore needs live windows: the windows of the answer are
+// moved to the moment of the test, and the answer arrives at that moment too.
+const livePlan = (now) => {
+  const credits = fixture("commandcode-credits.json");
+  for (const window of Object.values(credits.windowLimits ?? {})) {
+    if (window && typeof window.resetAt === "number") window.resetAt = now + 60 * 60 * 1000;
+  }
+  return credits;
+};
+
 // The answer of the endpoint, as a stub of fetch hands it over.
 const answer = (status, body) => ({
   status,
@@ -45,10 +64,23 @@ const soon = (ms, cb) => {
   return { cancel: () => clearTimeout(t) };
 };
 
-// The request, with the clock of the tests.
-const quota = (key, now, options = {}) => fetchMinimax(key, now, { after: soon, ...options });
+// The clock of the tests, again: the answer arrives at NOW. Without this the
+// answer would arrive at the wall clock of the machine, and the windows of
+// the answer would be compared with a time the test did not choose.
+const withClock = async (run) => {
+  const real = Date.now;
+  Date.now = () => NOW;
+  try {
+    return await run();
+  } finally {
+    Date.now = real;
+  }
+};
 
-const commandQuota = (key, now, options = {}) => fetchCommandCode(key, now, { after: soon, ...options });
+// The request, with the clock of the tests.
+const quota = (key, now = NOW, options = {}) => withClock(() => fetchMinimax(key, now, { after: soon, ...options }));
+
+const commandQuota = (key, now = NOW, options = {}) => withClock(() => fetchCommandCode(key, now, { after: soon, ...options }));
 
 test("the MiniMax endpoint is the documented one", () => {
   assert.equal(MINIMAX_ENDPOINT, "https://www.minimax.io/v1/token_plan/remains");
@@ -86,12 +118,12 @@ test("a reset time that is now is left out", () => {
 
 test("the video bucket is not a quota and is left out", () => {
   const body = fixture("minimax-remains.json");
-  const result = minimax(body, Date.now());
+  const result = minimax(body, NOW);
   assert.ok(!result.limits.some(l => l.label === "video"));
 });
 
 test("a wrong key is an authentication error, not a quota", () => {
-  const result = minimax(fixture("minimax-remains-auth-error.json"), Date.now());
+  const result = minimax(fixture("minimax-remains-auth-error.json"), NOW);
   assert.equal(result.status, "error");
   assert.equal(result.reason, "Authentication error");
   assert.deepEqual(result.limits, []);
@@ -100,21 +132,21 @@ test("a wrong key is an authentication error, not a quota", () => {
 test("an answer without a general row is unavailable", () => {
   const body = fixture("minimax-remains.json");
   body.model_remains = body.model_remains.filter(row => row.model_name !== "general");
-  const result = minimax(body, Date.now());
+  const result = minimax(body, NOW);
   assert.equal(result.status, "unavailable");
   assert.equal(result.reason, "Quota unavailable");
 });
 
 test("an answer that is not the documented shape is malformed", () => {
-  assert.equal(minimax({ base_resp: { status_code: 0 } }, Date.now()).reason, "Malformed response");
-  assert.equal(minimax(null, Date.now()).reason, "Malformed response");
-  assert.equal(minimax({}, Date.now()).reason, "Malformed response");
-  assert.equal(minimax({ base_resp: {} }, Date.now()).reason, "Malformed response");
-  assert.equal(minimax({ base_resp: { status_code: "0" } }, Date.now()).reason, "Malformed response");
+  assert.equal(minimax({ base_resp: { status_code: 0 } }, NOW).reason, "Malformed response");
+  assert.equal(minimax(null, NOW).reason, "Malformed response");
+  assert.equal(minimax({}, NOW).reason, "Malformed response");
+  assert.equal(minimax({ base_resp: {} }, NOW).reason, "Malformed response");
+  assert.equal(minimax({ base_resp: { status_code: "0" } }, NOW).reason, "Malformed response");
 });
 
 test("a status code of its own is not a quota", () => {
-  const result = minimax({ base_resp: { status_code: 1001 } }, Date.now());
+  const result = minimax({ base_resp: { status_code: 1001 } }, NOW);
   assert.equal(result.status, "unavailable");
   assert.equal(result.reason, "Quota unavailable");
   assert.deepEqual(result.limits, []);
@@ -166,7 +198,7 @@ test("a network failure is not a quota", async () => {
 
 test("a request that never answers is given up on", async () => {
   reset();
-  const result = await withFetch(() => new Promise(() => {}), () => quota("test-key", Date.now(), { after: soon }));
+  const result = await withFetch(() => new Promise(() => {}), () => quota("test-key", NOW, { after: soon }));
   assert.equal(result.status, "error");
   assert.equal(result.reason, "Timed out");
   reset();
@@ -175,7 +207,7 @@ test("a request that never answers is given up on", async () => {
 test("a body that never ends is given up on as well", async () => {
   reset();
   const res = { status: 200, ok: true, json: () => new Promise(() => {}) };
-  const result = await withFetch(() => Promise.resolve(res), () => quota("test-key", Date.now(), { after: soon }));
+  const result = await withFetch(() => Promise.resolve(res), () => quota("test-key", NOW, { after: soon }));
   assert.equal(result.status, "error");
   assert.equal(result.reason, "Timed out");
   reset();
@@ -185,8 +217,8 @@ test("a request that hangs is waited for, not repeated", async () => {
   reset();
   let calls = 0;
   await withFetch(() => { calls++; return new Promise(() => {}); }, async () => {
-    await quota("test-key", Date.now(), { after: soon });
-    await quota("test-key", Date.now(), { after: soon });
+    await quota("test-key", NOW, { after: soon });
+    await quota("test-key", NOW, { after: soon });
   });
   assert.equal(calls, 1, "the second call waits for the request that is running");
   reset();
@@ -209,16 +241,16 @@ test("a window that reset while the answer was on its way is over", async () => 
   reset();
   const body = {
     base_resp: { status_code: 0 },
-    model_remains: [{ model_name: "general", current_interval_remaining_percent: 50, end_time: Date.now() - 500 }],
+    model_remains: [{ model_name: "general", current_interval_remaining_percent: 50, end_time: NOW - 500 }],
   };
   // The request started before the reset, the answer came after it.
-  const result = await withFetch(() => Promise.resolve(answer(200, body)), () => quota("test-key", Date.now() - 5000));
+  const result = await withFetch(() => Promise.resolve(answer(200, body)), () => quota("test-key", NOW - 5000));
   assert.deepEqual(result.limits, [], "the window is compared with the time the answer arrived");
   assert.equal(result.status, "unavailable");
 });
 
 test("a request without a clock is not made", async () => {
-  await assert.rejects(() => fetchMinimax("test-key", Date.now()), /clock/);
+  await assert.rejects(() => fetchMinimax("test-key", NOW), /clock/);
 });
 
 test("a rejected key is an authentication error", async () => {
@@ -260,11 +292,11 @@ test("an answer over HTTP becomes the quota of the plan", async () => {
       model_name: "general",
       current_interval_remaining_percent: 80,
       current_weekly_remaining_percent: 58,
-      end_time: Date.now() + 3 * 3600 * 1000,
-      weekly_end_time: Date.now() + 6 * 86400 * 1000,
+      end_time: NOW + 3 * 3600 * 1000,
+      weekly_end_time: NOW + 6 * 86400 * 1000,
     }],
   };
-  const result = await withFetch(() => Promise.resolve(answer(200, body)), () => quota("test-key", Date.now()));
+  const result = await withFetch(() => Promise.resolve(answer(200, body)), () => quota("test-key", NOW));
   assert.equal(result.status, "ok");
   assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
   assert.equal(result.limits[0].usedPercent, 20);
@@ -292,7 +324,7 @@ test("the key is not in what an error says", async () => {
 test("the Command Code answer becomes the rolling and monthly windows", () => {
   const credits = fixture("commandcode-credits.json");
   const subscription = commandCodeSubscription(fixture("commandcode-subscriptions.json"));
-  const now = 1796688000000;
+  const now = NOW;
   const result = commandCode(credits, subscription, now);
   assert.equal(result.status, "ok");
   assert.equal(result.provider, "commandcode");
@@ -308,7 +340,7 @@ test("the monthly grant in the answer wins over the plan table", () => {
   const credits = fixture("commandcode-credits.json");
   credits.credits.monthlyCreditsGranted = 40;
   const subscription = commandCodeSubscription(fixture("commandcode-subscriptions.json"));
-  const result = commandCode(credits, subscription, 1796688000000);
+  const result = commandCode(credits, subscription, NOW);
   const monthly = result.limits.find(l => l.label === "30d");
   assert.ok(Math.abs(monthly.usedPercent - ((40 - 38.4459491277) / 40) * 100) < 0.0001);
 });
@@ -323,7 +355,7 @@ test("every supported Command Code plan has its pinned monthly grant", () => {
     "individual-max": 150,
     "individual-ultra": 300,
   };
-  const now = 1796688000000;
+  const now = NOW;
   for (const [planId, grant] of Object.entries(grants)) {
     const credits = fixture("commandcode-credits.json");
     credits.credits.monthlyCredits = grant / 2;
@@ -336,12 +368,12 @@ test("every supported Command Code plan has its pinned monthly grant", () => {
 
 test("an unknown plan keeps the rolling windows without a monthly percentage", () => {
   const credits = fixture("commandcode-credits.json");
-  const result = commandCode(credits, { planId: "not-in-the-table", currentPeriodEnd: null }, 1796688000000);
+  const result = commandCode(credits, { planId: "not-in-the-table", currentPeriodEnd: null }, NOW);
   assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
 });
 
 test("a Command Code window without a usable used value is left out", () => {
-  const now = 1796688000000;
+  const now = NOW;
   for (const used of [undefined, null, -1, "not-a-number"]) {
     const credits = fixture("commandcode-credits.json");
     const window = credits.windowLimits.fiveHour;
@@ -352,7 +384,7 @@ test("a Command Code window without a usable used value is left out", () => {
 });
 
 test("a Command Code window without a usable reset time is left out", () => {
-  const now = 1796688000000;
+  const now = NOW;
   for (const resetAt of [undefined, null, -1, "not-a-date", 0]) {
     const credits = fixture("commandcode-credits.json");
     const window = credits.windowLimits.fiveHour;
@@ -370,7 +402,7 @@ test("Command Code accepts numeric strings and both timestamp units", () => {
   credits.windowLimits.weekly.used = "5";
   credits.windowLimits.weekly.cap = "35";
   credits.windowLimits.weekly.resetAt = new Date(1796901882462).toISOString();
-  const result = commandCode(credits, null, 1796688000000);
+  const result = commandCode(credits, null, NOW);
   assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
   assert.equal(result.limits[0].usedPercent, (0.5 / 14) * 100);
   assert.equal(result.limits[0].resetAt, 1796765780000);
@@ -381,26 +413,40 @@ test("an answer without any usable Command Code window is unavailable", () => {
   const credits = fixture("commandcode-credits.json");
   delete credits.windowLimits.fiveHour;
   delete credits.windowLimits.weekly;
-  const result = commandCode(credits, null, 1796688000000);
+  const result = commandCode(credits, null, NOW);
   assert.equal(result.status, "unavailable");
   assert.equal(result.reason, "Quota unavailable");
   assert.deepEqual(result.limits, []);
 });
 
+test("a Command Code window that ended before the answer arrived is over", () => {
+  const credits = fixture("commandcode-credits.json");
+  credits.windowLimits.fiveHour.resetAt = NOW - 1000;
+  const result = commandCode(credits, null, NOW);
+  assert.deepEqual(result.limits.map(l => l.label), ["7d"], "the window that ended is left out");
+});
+
+test("a Command Code window that is still open is kept", () => {
+  const credits = fixture("commandcode-credits.json");
+  credits.windowLimits.fiveHour.resetAt = NOW + 60 * 60 * 1000;
+  const result = commandCode(credits, null, NOW);
+  assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"], "the window that is open is kept");
+});
+
 test("an answer without a credits object is malformed", () => {
-  assert.equal(commandCode({ windowLimits: {} }, null, Date.now()).reason, "Malformed response");
-  assert.equal(commandCode(null, null, Date.now()).reason, "Malformed response");
+  assert.equal(commandCode({ windowLimits: {} }, null, NOW).reason, "Malformed response");
+  assert.equal(commandCode(null, null, NOW).reason, "Malformed response");
 });
 
 test("Command Code reads credits and subscriptions with the key in the header", async () => {
   reset();
-  const credits = fixture("commandcode-credits.json");
+  const credits = livePlan(NOW);
   const subscriptions = fixture("commandcode-subscriptions.json");
   const seen = [];
   const result = await withFetch((url, options) => {
     seen.push({ url, options });
     return Promise.resolve(answer(200, url.endsWith("/credits") ? credits : subscriptions));
-  }, () => commandQuota("secret-key", 1796688000000));
+  }, () => commandQuota("secret-key", NOW));
   assert.equal(result.status, "ok");
   assert.deepEqual(seen.map(x => x.url).sort(), [COMMANDCODE_CREDITS_ENDPOINT, COMMANDCODE_SUBSCRIPTIONS_ENDPOINT].sort());
   for (const request of seen) {
@@ -411,16 +457,16 @@ test("Command Code reads credits and subscriptions with the key in the header", 
 
 test("a failed subscription lookup keeps the rolling windows", async () => {
   reset();
-  const credits = fixture("commandcode-credits.json");
+  const credits = livePlan(NOW);
   const result = await withFetch(url => Promise.resolve(url.endsWith("/credits") ? answer(200, credits) : answer(500)),
-    () => commandQuota("secret-key", 1796688000000));
+    () => commandQuota("secret-key", NOW));
   assert.equal(result.status, "ok");
   assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
 });
 
 test("a hanging subscription gives up on its shorter deadline", async () => {
   reset();
-  const credits = fixture("commandcode-credits.json");
+  const credits = livePlan(NOW);
   const delays = [];
   const after = (ms, cb) => {
     delays.push(ms);
@@ -429,7 +475,7 @@ test("a hanging subscription gives up on its shorter deadline", async () => {
   };
   const result = await withFetch(url => url.endsWith("/credits")
     ? Promise.resolve(answer(200, credits))
-    : new Promise(() => {}), () => commandQuota("secret-key", 1796688000000, { after }));
+    : new Promise(() => {}), () => commandQuota("secret-key", NOW, { after }));
   assert.equal(result.status, "ok");
   assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
   assert.ok(delays.includes(COMMANDCODE_SUBSCRIPTION_TIMEOUT_MS));
@@ -439,30 +485,30 @@ test("a hanging subscription gives up on its shorter deadline", async () => {
 
 test("a malformed subscription keeps the rolling windows", async () => {
   reset();
-  const credits = fixture("commandcode-credits.json");
+  const credits = livePlan(NOW);
   const result = await withFetch(url => Promise.resolve(url.endsWith("/credits")
     ? answer(200, credits)
     : answer(200, { success: true, data: { status: "active" } })),
-  () => commandQuota("secret-key", 1796688000000));
+  () => commandQuota("secret-key", NOW));
   assert.equal(result.status, "ok");
   assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
 });
 
 test("a subscription with an unknown plan keeps the rolling windows", async () => {
   reset();
-  const credits = fixture("commandcode-credits.json");
+  const credits = livePlan(NOW);
   const subscriptions = { success: true, data: { planId: "not-in-the-table", status: "active", currentPeriodEnd: null } };
   const result = await withFetch(url => Promise.resolve(url.endsWith("/credits")
     ? answer(200, credits)
     : answer(200, subscriptions)),
-  () => commandQuota("secret-key", 1796688000000));
+  () => commandQuota("secret-key", NOW));
   assert.equal(result.status, "ok");
   assert.deepEqual(result.limits.map(l => l.label), ["5h", "7d"]);
 });
 
 test("a rejected Command Code key is an authentication error", async () => {
   reset();
-  const result = await withFetch(() => Promise.resolve(answer(401)), () => commandQuota("secret-key", 1796688000000));
+  const result = await withFetch(() => Promise.resolve(answer(401)), () => commandQuota("secret-key", NOW));
   assert.equal(result.status, "error");
   assert.equal(result.reason, "Authentication error");
 });
