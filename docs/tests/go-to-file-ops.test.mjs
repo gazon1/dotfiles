@@ -2,13 +2,16 @@
 // project cannot be read. The shell is run as the app runs it, with ripgrep itself.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { functionsFrom } from "./mod-view.mjs";
 import { sh, scratch } from "./shell.mjs";
 
 const OPS = new URL("../../dot_config/herdr-app/mods/go-to-file/ops.js", import.meta.url);
 const MATCH = new URL("../../dot_config/herdr-app/mods/go-to-file/match.js", import.meta.url);
+// The app home: the mod reads the scripts of its operations from it.
+const APP = fileURLToPath(new URL("../../dot_config/herdr-app", import.meta.url));
 
 // What the mod uses of the module it imports.
 const match = functionsFrom(MATCH, {}, ["MOST", "read"]);
@@ -19,7 +22,8 @@ const host = {
     ran.push(args);
     return Promise.resolve(sh(args[1], args.slice(3), { cwd: opts?.cwd }));
   },
-  shared: () => null, setShared: () => {},
+  appHome: () => APP,
+  shared: () => null, setShared: () => {}, readTextFile: (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } },
   match,
 };
 const { list } = functionsFrom(OPS, host, ["list"]);

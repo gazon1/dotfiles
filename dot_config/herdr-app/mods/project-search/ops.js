@@ -10,7 +10,7 @@
 //   { op: "replace",     path, id? }      one match, or every match listed in the file
 //   { op: "replace-all" }                 every match listed
 
-import { exec, shared, setShared, readTextFile, writeTextFile } from "herdr";
+import { appHome, exec, shared, setShared, readTextFile, writeTextFile } from "herdr";
 import * as search from "./search.js";
 import * as remote from "./remote.js";
 
@@ -19,6 +19,19 @@ const KEY = "project-search.request";
 const FRESH = 10000;
 // How long a search may take, and the most it may say, in bytes.
 const TIMEOUT = 20000, BYTES = 3000000;
+
+// The shell of the search: the find and the stop, as files of their own. They are read
+// when first needed and kept, so that they can be read, checked and changed as shell,
+// and not as a string in this file.
+const scripts = {};
+async function script(name) {
+  if (!scripts[name]) {
+    const text = await readTextFile(appHome() + "/mods/project-search/scripts/" + name + ".sh");
+    if (!text) throw new Error("The script " + name + ".sh is not there");
+    scripts[name] = text;
+  }
+  return scripts[name];
+}
 
 export const base = (path) => path.slice(path.lastIndexOf("/") + 1);
 export const parent = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
@@ -63,7 +76,6 @@ export function take(panel) {
 // ripgrep's own answer is kept too: what it said about the files it could not read is not to be
 // lost, and a search that failed is not to look like one that found nothing. 1: it found
 // nothing, 141: it was cut short (it had nowhere to write). Any other number: it failed.
-const FIND = `umask 077; command -v rg >/dev/null 2>&1 || exit 127; n=$1; c=$2; t=$3; p=$4; shift 4; d=$(mktemp -d "\${TMPDIR:-/tmp}/herdr-project-search.$t.XXXXXX") || exit 1; f=$d/pid; s=$d/status; x=$d/cancel; setsid --wait sh -c 'pid=$1; s=$2; x=$3; n=$4; p=$5; c=$6; shift 6; echo $$ > "$pid" || exit 0; [ -e "$x" ] && exit 0; { rg "$@"; echo $? > "$s"; } | LC_ALL=C awk -v n="$n" "$p" | head -c "$c"' sh "$f" "$s" "$x" "$n" "$p" "$c" "$@" & child=$!; wait "$child"; code=$(cat "$s" 2>/dev/null); rm -rf -- "$d"; case "$code" in ""|0|1|141) exit 0;; *) exit "$code";; esac`;
 const KEEP = 'index($0, "{\\"type\\":\\"match\\"") == 1 { if (++k > n) exit; print; next } index($0, "\\"type\\":\\"summary\\"") { print }';
 // Ends the search whose token is $1: the whole group it runs in -- ripgrep, the awk and the
 // head, and whatever they started. The group is ended, not only the shell that started it:
@@ -76,7 +88,6 @@ const KEEP = 'index($0, "{\\"type\\":\\"match\\"") == 1 { if (++k > n) exit; pri
 // first, and the number of the group is looked for after it: a search that has not yet
 // written its number sees the file and does not begin. The folder goes only when the group is
 // gone; a search that is still there keeps it, and takes it away itself when it is over.
-const STOP = `t=$1; d=; i=0; while [ $i -lt 25 ]; do for c in "\${TMPDIR:-/tmp}"/herdr-project-search."$t".*; do if [ -d "$c" ] && [ ! -L "$c" ]; then d=$c; break; fi; done; [ -n "$d" ] && break; sleep 0.02; i=$((i + 1)); done; [ -n "$d" ] || exit 0; [ "$(stat -c '%u' -- "$d" 2>/dev/null)" = "$(id -u)" ] || exit 0; : > "$d/cancel" 2>/dev/null || exit 0; p=; i=0; while [ $i -lt 50 ]; do p=$(cat "$d/pid" 2>/dev/null); [ -n "$p" ] && break; sleep 0.02; i=$((i + 1)); done; if [ -n "$p" ]; then kill -TERM -"$p" 2>/dev/null; i=0; while [ $i -lt 50 ] && kill -0 -"$p" 2>/dev/null; do sleep 0.02; i=$((i + 1)); done; kill -KILL -"$p" 2>/dev/null; kill -0 -"$p" 2>/dev/null || rm -rf -- "$d"; fi; exit 0`;
 
 // A token naming one search, for stop(): letters and digits only. It is a name, and not a
 // lock: the files of the search are made by mktemp, and only ours are looked at.
@@ -86,7 +97,7 @@ export const token = () => `${Date.now().toString(36)}${Math.random().toString(3
 // cancel an exec, and a search of a big project can take seconds, which the next one would
 // wait for. Never rejects. Without pkill there, the search runs to its end, as before.
 export async function stop(id, on) {
-  await exec("sh", ["-c", STOP, "project-search", id], { on, timeout: 5000 }).catch(() => null);
+  await exec("sh", ["-c", await script("stop"), "project-search", id], { on, timeout: 5000 }).catch(() => null);
 }
 
 // Searches the folder `root` on the machine `on` for `o` (search.js). `id`: the search's token
@@ -95,7 +106,7 @@ export async function stop(id, on) {
 // is most of a search's time): { stale: true }.
 export async function find(root, on, o, stale, id) {
   let done;
-  try { done = await exec("sh", ["-c", FIND, "project-search", String(search.MOST), String(BYTES), id, KEEP, ...search.args(o)], { cwd: root, on, timeout: TIMEOUT }); }
+  try { done = await exec("sh", ["-c", await script("find"), "project-search", String(search.MOST), String(BYTES), id, KEEP, ...search.args(o)], { cwd: root, on, timeout: TIMEOUT }); }
   catch (e) {
     const said = String(e?.message ?? e), late = /tim(ed|e) ?out/i.test(said);
     // Herdr ends only the shell: ripgrep would go on.
