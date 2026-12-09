@@ -8,7 +8,7 @@ import { functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
 import { READ, parseStatus } from "./git.js";
 
 const source = name => new URL(`./${name}.js`, import.meta.url);
-const fixture = (t) => {
+const fixture = async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "git-panel-discard-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
@@ -31,18 +31,20 @@ const fixture = (t) => {
   put("tracked.txt", "original");
   git("add", ".");
   git("commit", "-m", "Initial");
-  const expect = { branch: "main", refs: [["HEAD", git("rev-parse", "HEAD")]] };
-  const { guard, probe } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe"]);
-  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe }, ["perform"]);
+  const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
+  const at = await probe(root, null);
+  const identity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId ?? null, commonId: at.commonId ?? null, on: null };
+  const expect = { branch: "main", refs: [["HEAD", git("rev-parse", "HEAD")]], identity };
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
   return {
-    root, git, put,
-    discard: includeUntracked => perform({ op: "discard-all", root, on: null, expect, includeUntracked }),
+    root, git, put, identity,
+    discard: (includeUntracked) => perform({ op: "discard-all", root, on: null, expect, includeUntracked }),
   };
 };
 
 for (const includeUntracked of [false, true]) {
   test(`Discard All is recoverable with untracked files ${includeUntracked ? "included" : "excluded"}`, async (t) => {
-    const { root, git, put, discard } = fixture(t);
+    const { root, git, put, discard } = await fixture(t);
     put("tracked.txt", "staged");
     git("add", "tracked.txt");
     put("tracked.txt", "unstaged");
@@ -67,7 +69,7 @@ for (const includeUntracked of [false, true]) {
 }
 
 test("the untracked-only case is a no-op until explicitly included", async (t) => {
-  const { git, put, discard } = fixture(t);
+  const { git, put, discard } = await fixture(t);
   put("untracked.txt", "keep me");
   assert.equal((await discard(false)).note, "No changes to discard");
   assert.equal(git("stash", "list"), "");
@@ -79,7 +81,7 @@ test("the untracked-only case is a no-op until explicitly included", async (t) =
 });
 
 test("Discard All refuses a moved HEAD on the same branch", async (t) => {
-  const { git, put, discard } = fixture(t);
+  const { git, put, discard } = await fixture(t);
   git("commit", "--allow-empty", "-m", "New tip");
   put("tracked.txt", "keep me");
   assert.match((await discard(true)).error, /HEAD is not what it was/);
@@ -88,7 +90,7 @@ test("Discard All refuses a moved HEAD on the same branch", async (t) => {
 });
 
 test("Discard All protects a replacement for a staged deletion", async (t) => {
-  const { root, git, put, discard } = fixture(t);
+  const { root, git, put, discard } = await fixture(t);
   git("rm", "tracked.txt");
   put("tracked.txt", "untracked replacement");
   for (const includeUntracked of [false, true]) {
@@ -99,7 +101,7 @@ test("Discard All protects a replacement for a staged deletion", async (t) => {
 });
 
 test("Discard All protects ignored files under a deleted tracked path", async (t) => {
-  const { root, git, put, discard } = fixture(t);
+  const { root, git, put, discard } = await fixture(t);
   rmSync(join(root, "tracked.txt"));
   mkdirSync(join(root, "tracked.txt"));
   put("tracked.txt/ignored-replacement", "ignored contents");

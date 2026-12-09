@@ -45,21 +45,23 @@ function selected(root, chosen, exec) {
   panel.choice[folder] = chosen;
   const { cx, settle } = events();
   const refresh = async () => { panel.refresh(cx); await settle(); };
-  return { panel, folder, refresh, guard: ops.guard };
+  return { panel, folder, refresh, guard: ops.guard, probe: ops.probe };
 }
 
 test("removing the selected worktree clears its saved choice and reloads the pane's checkout", async t => {
   const { root, chosen, exec, run } = fixture(t);
-  const { panel, folder, refresh, guard } = selected(root, chosen, exec);
+  const { panel, folder, refresh, guard, probe } = selected(root, chosen, exec);
   await refresh();
   assert.equal(panel.root, chosen);
   assert.equal(panel.common, join(root, ".git"));
+  const id = await probe(chosen, "test-machine");
+  const identity = { root: id.root, dir: id.dir, common: id.common, dirId: id.dirId ?? null, commonId: id.commonId ?? null, on: "test-machine" };
   run("worktree", "remove", chosen);
   await refresh();
   assert.equal(panel.error, null);
   assert.equal(panel.choice[folder], undefined);
   assert.equal(panel.pending.choice, "{}");
-  assert.match(await guard(chosen, "test-machine", assert.fail, { branch: "topic" }), /no longer the same Git checkout/);
+  assert.match(await guard(chosen, "test-machine", assert.fail, { branch: "topic", identity }), /no longer the same Git checkout/);
   await refresh();
   assert.equal(panel.root, root);
   assert.equal(panel.common, join(root, ".git"));

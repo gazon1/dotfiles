@@ -48,10 +48,12 @@ const stands = (t, s) => h_flex().flex_none().gap(5).items_center().text_size(11
 function rows(m) {
   const out = [];
   const at = { root: m.root, on: m.on };
-  const ask = (r) => () => ops.request({ ...at, ...r });
+  const identity = m.identity ?? null;
+  const withId = (e = {}) => (identity ? { ...e, identity } : e);
+  const ask = (r) => () => ops.request({ ...at, ...r, expect: withId(r.expect ?? {}) });
   const copy = (label, text, rule) => ({ label, icon: "copy", rule, act: ask({ op: "copy", text }) });
   const web = (label, url, rule) => ({ label, icon: "open", rule, act: ask({ op: "url", url }) });
-  const naming = (n) => () => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 214, props: { naming: { ...at, ...n } } });
+  const naming = (n) => () => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: 214, props: { naming: { ...at, identity, ...n } } });
   const confirm = (c) => () => openOverlay({ mod: MOD, kind: "dialog", width: 440, height: c.request.op === "discard-all" ? 220 : 188, props: { confirm: c } });
   const review = (branch) => ({ label: "Review branch…", icon: "graph", act: ask({ op: "choose-review-base", branch, tab: m.tab }) });
   const origin = m.remotes?.includes("origin") ? "origin" : m.remotes?.[0] ?? null;
@@ -66,7 +68,7 @@ function rows(m) {
         : "Staged and unstaged changes go into one recovery stash. Untracked files stay unless included below. Ignored files stay untouched.",
       button: "Discard All",
       untrackedOnly: m.untrackedOnly,
-      request: { ...at, op: "discard-all", expect: { ...here, refs: [["HEAD", m.head ?? null]] } },
+      request: { ...at, op: "discard-all", expect: withId({ ...here, refs: [["HEAD", m.head ?? null]] }) },
     }),
   });
 
@@ -109,7 +111,7 @@ function rows(m) {
         title: `Delete the branch “${m.name}”?`,
         detail: "Only a branch whose commits are in another one is deleted: git refuses otherwise. Nothing on a remote is touched.",
         button: "Delete Branch",
-        request: { ...at, op: "branch-delete", name: m.name, expect: { refs: tip } },
+        request: { ...at, op: "branch-delete", name: m.name, expect: withId({ refs: tip }) },
       }),
     });
   } else if (m.kind === "remote") {
@@ -133,7 +135,7 @@ function rows(m) {
         title: `Delete the tag “${m.name}”?`,
         detail: "It is deleted here only: a tag already pushed stays on the remote.",
         button: "Delete Tag",
-        request: { ...at, op: "tag-delete", name: m.name, expect: { refs: [[`refs/tags/${m.name}^{commit}`, m.sha]] } },
+        request: { ...at, op: "tag-delete", name: m.name, expect: withId({ refs: [[`refs/tags/${m.name}^{commit}`, m.sha]] }) },
       }),
     });
   } else if (m.kind === "stash") {
@@ -169,7 +171,7 @@ function rows(m) {
           ? "It also has staged changes: those go too, and the file is as the last commit has it. All of it is kept as a stash, to bring back from the Stashes list."
           : "They are kept as a stash, so they can be brought back from the Stashes list.",
         button: m.mark === "U" ? "Remove" : "Discard",
-        request: { ...at, op: "discard", path: m.path, expect: here },
+        request: { ...at, op: "discard", path: m.path, expect: withId(here) },
       }),
     });
     if (m.work) out.push(discardAll(!discardFile));
