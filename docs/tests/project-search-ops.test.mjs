@@ -5,17 +5,21 @@ import assert from "node:assert/strict";
 import { execSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { functionsFrom } from "./mod-view.mjs";
 import { sh, scratch } from "./shell.mjs";
 
 const OPS = new URL("../../dot_config/herdr-app/mods/project-search/ops.js", import.meta.url);
 const SEARCH = new URL("../../dot_config/herdr-app/mods/project-search/search.js", import.meta.url);
+// The app home: the mod reads the scripts of its operations from it.
+const APP = fileURLToPath(new URL("../../dot_config/herdr-app", import.meta.url));
 
 // What the mod uses of the two modules it imports.
 const search = functionsFrom(SEARCH, {}, ["MOST", "parse", "plain", "args", "reason"]);
 const host = {
   exec: (cmd, args, opts) => Promise.resolve(sh(args[1], args.slice(3), { cwd: opts?.cwd })),
-  shared: () => null, setShared: () => {}, readTextFile: () => null, writeTextFile: () => {},
+  appHome: () => APP,
+  shared: () => null, setShared: () => {}, readTextFile: (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } }, writeTextFile: () => {},
   search, remote: {},
 };
 const { find, stop } = functionsFrom(OPS, host, ["find", "stop"]);

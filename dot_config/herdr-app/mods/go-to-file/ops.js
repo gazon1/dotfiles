@@ -1,6 +1,6 @@
 // What the popup runs: the listing of the project's files. And the files opened lately.
 
-import { exec, shared, setShared } from "herdr";
+import { appHome, exec, readTextFile, shared, setShared } from "herdr";
 import * as match from "./match.js";
 
 // How long a listing may take, and the most it may say, in bytes.
@@ -21,21 +21,26 @@ const PER = 12, PROJECTS = 40;
 // 127: there is no ripgrep. What ripgrep could not read is said on its error stream, and its
 // own answer is kept: a listing that failed is not a listing of nothing. 1: there are no
 // files, 141: the list was cut short.
-const LIST = `command -v rg >/dev/null 2>&1 || exit 127
-n=$1; c=$2; shift 2
-if top=$(git rev-parse --show-toplevel 2>/dev/null); then pre=$(git rev-parse --show-prefix 2>/dev/null); cd "$top" || exit 1; else top=; pre=; fi
-narrow() { if [ $# -eq 0 ]; then cat; else p=$1; shift; rg --null-data --null --ignore-case --no-line-number --no-filename --color never --regexp "$p" - | narrow "$@"; fi; }
-st=$(mktemp "\${TMPDIR:-/tmp}/herdr-go-to-file.XXXXXX") || exit 1
-{ printf '%s\\n%s\\n' "$top" "$pre"; { rg --files --null --hidden --glob '!.git' ./; echo $? > "$st"; } | narrow "$@" | LC_ALL=C sort -z | head -z -n "$n"; printf '\\n'; } | head -c "$c"
-code=$(cat "$st" 2>/dev/null); rm -f "$st"
-case "$code" in ""|0|1|141) exit 0;; *) exit "$code";; esac`;
+
+// The shell of the listing is a file of its own, in scripts/: it is read when it is
+// first needed and kept, so that it can be read, checked and changed as shell, and not
+// as a string in this file.
+const scripts = {};
+async function script(name) {
+  if (!scripts[name]) {
+    const text = await readTextFile(appHome() + "/mods/go-to-file/scripts/" + name + ".sh");
+    if (!text) throw new Error("The script " + name + ".sh is not there");
+    scripts[name] = text;
+  }
+  return scripts[name];
+}
 
 // Lists the files of the project the folder `cwd` is in, on the machine `on`: those that match
 // every one of `patterns`, all of them with none. Resolves with what match.read() gives, or
 // with { error }.
 export async function list(cwd, on, patterns = []) {
   let done;
-  try { done = await exec("sh", ["-c", LIST, "go-to-file", String(match.MOST + 1), String(BYTES), ...patterns], { cwd, on, timeout: TIMEOUT }); }
+  try { done = await exec("sh", ["-c", await script("list"), "go-to-file", String(match.MOST + 1), String(BYTES), ...patterns], { cwd, on, timeout: TIMEOUT }); }
   catch (e) {
     const said = String(e?.message ?? e);
     return { error: /tim(ed|e) ?out/i.test(said) ? "Listing the files took too long" : said };
