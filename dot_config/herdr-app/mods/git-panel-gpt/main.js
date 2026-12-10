@@ -415,8 +415,7 @@ export default class GitPanel extends View {
       available: true,
       ...overrides,
     };
-    setShared(STATE, state);
-    publishedState = state;
+    this.announce(state);
   }
 
   // Publish an unavailable state. The consumer must reject it and must not keep the previous
@@ -424,7 +423,8 @@ export default class GitPanel extends View {
   publishUnavailable() {
     const identity = this.identity ?? null;
     const epoch = publishedState ? gitShared.nextEpoch(publishedState) : 0;
-    const generation = publishedState ? gitShared.nextGeneration(publishedState) : 1;
+    // A new epoch starts its generations at one again (the contract in docs/git-shared-state.md).
+    const generation = 1;
     const state = {
       on: this.on ?? null,
       root: this.root ?? null,
@@ -442,8 +442,15 @@ export default class GitPanel extends View {
       error: null,
       available: false,
     };
+    this.announce(state);
+  }
+
+  // What is published, and the word that the diff pane hears: it reads the files of the
+  // working tree again when the panel publishes, and not when it is asked by hand.
+  announce(state) {
     setShared(STATE, state);
     publishedState = state;
+    run("git-diff.refresh");
   }
 
   async read(cwd, on, context, cx) {

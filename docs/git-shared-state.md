@@ -9,6 +9,26 @@ them; a consumer that cannot prove freshness discards the result.
 `git-panel-gpt.state` (shared state). The panel calls `setShared` on every lifecycle
 transition: loading, successful read, error, or unavailable; `git-diff` reads it with `shared`.
 
+## Notification
+
+The published value alone is not enough: a consumer that reads it still has to know that it
+must read again. So the panel tells the diff pane when it has published, with the app's own
+mod command:
+
+    run("git-diff.refresh")
+
+The command reaches the mod (`nextCommand()`), and the pane answers it by reading the files of
+the working tree again (`lists()`). A read that is running when the word comes is not started a
+second time: the one that runs after it does, once (`relist`).
+
+A pane that is not on screen reads nothing, and the publication is not spent: when the pane is
+shown again it compares the publication it has with the one that is published, and reads the
+files again when they differ.
+
+There is one owner of the reads: `git-panel-gpt`. It watches the folder, it polls, and it
+publishes. `git-diff` has no timer and no watch of its own; the file list of a working tree is
+what the panel published, and the diff of the file that is shown is read on demand.
+
 ## Shape
 
 ```
@@ -50,7 +70,12 @@ transitions, not data.
   than the last accepted one. Older generations are stale.
 - Equal generation is accepted only when `publishedAt` is newer.
 - Loading, error and unavailable states are lifecycle transitions, not data. A consumer must
-  reject them and must not keep the previous snapshot as current.
+  reject them and must not keep the previous snapshot as current: a loading publication about
+  the same checkout leaves what is on the screen, marked as not current (`updating…`); an
+  error, an unavailable state, or a publication about another checkout leaves the pane empty,
+  so that no file of another repository is shown.
+- A new epoch starts its generations at 1 again, whatever the generation of the epoch before it
+  was. The generation counts inside one epoch, never across epochs.
 
 ## Invalidation
 
@@ -66,6 +91,9 @@ transitions, not data.
 - Only `git-panel-gpt` calls `cx.timer.every` for Git (periodic polling of repository state).
   `git-diff` registers no Git timer and does not poll. It consumes `git-panel-gpt.state` for
   lists, status and invalidation.
+- Only `git-panel-gpt` watches the folder for changes: it reads the repository again and
+  publishes. `git-diff` watches nothing: a change under the folder reaches the pane through
+  the publication of the panel.
 - `git-diff` still performs demand-driven Git reads for the selected diff and for operations
   that require file contents (diff, blob context, branch comparison, hunk staging). These are
   not polling and are not replaced by shared state.
