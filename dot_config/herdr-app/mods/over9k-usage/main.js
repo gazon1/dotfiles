@@ -20,6 +20,10 @@ import { CELL, LIMIT, ROW, headline, height, left, reason, row, state } from "./
 
 const BLOCK = "usage";
 
+// The id of this mod. It is the id of the upstream Over9k mod, so that the
+// layout of the sidebar names it the way the upstream layout does.
+const MOD = "over9k-usage";
+
 // How often the window is looked at.
 const TICK_MS = 5000;
 
@@ -32,7 +36,7 @@ const KEY_MS = 5000;
 // Is this copy the layout's (its "usage" block above the footer)? Else it is
 // the mod on its own, docked at the bottom: one line across the window.
 function inLayout() {
-  const find = (n) => n && (n.id === BLOCK && n.content?.mod === BLOCK ? n : (n.children ?? []).map(find).find(Boolean));
+  const find = (n) => n && (n.id === BLOCK && n.content?.mod === MOD ? n : (n.children ?? []).map(find).find(Boolean));
   return Boolean(find(layout()));
 }
 
@@ -175,6 +179,10 @@ export default class Usage extends View {
     const w = Math.round(width / zoom);
     if (!w || w === this.width) return;
     this.width = w;
+    // The mode follows the width that was measured: the height asked for now
+    // is the height of the mode the block is in, and not of the one it was in.
+    const rail = this.narrow();
+    if (rail !== this.rail) this.rail = rail;
     this.fit();
     cx.notify();
   }

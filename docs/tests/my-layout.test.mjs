@@ -1,6 +1,6 @@
-// The layout that wires the file tools and the Git panel in: the panel's children, the
-// always-mounted search helper that has to stay outside the hidden panel, the tab row of our
-// own, and the agents list of our own.
+// The layout that wires the file tools, the Git panel, the Usage block, the Timeline and the
+// To-do in: the panel's children, the always-mounted search helper that has to stay outside the
+// hidden panel, the tab row of our own, and the agents list of our own.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -19,12 +19,15 @@ const find = (node, id) => {
   return null;
 };
 
+// How many nodes of the tree have that id.
+const count = (node, id) => (node.id === id ? 1 : 0) + (node.children ?? []).reduce((n, c) => n + count(c, id), 0);
+
 const panel = find(layout, "panel");
 const stack = find(layout, "panel-body");
 const child = id => stack.children.find(c => c.id === id);
 
-test("the panel holds Files, Changes, Git and Search, and starts on Files", () => {
-  assert.deepEqual(stack.children.map(c => c.id), ["files", "changes", "git", "search"]);
+test("the panel holds Files, Changes, Git, Search, Timeline and To-do, and starts on Files", () => {
+  assert.deepEqual(stack.children.map(c => c.id), ["files", "changes", "git", "search", "timeline", "todo"]);
   assert.equal(stack.active, "files");
   // The files are our own Explorer, with the operations that are safe.
   assert.equal(child("files").content.mod, "file-explorer");
@@ -35,6 +38,56 @@ test("the panel holds Files, Changes, Git and Search, and starts on Files", () =
   assert.deepEqual(child("search").content.props.back, { stack: "panel-body", child: "files" });
   assert.equal(panel.hidden, true);
   assert.equal(panel.size.px, 368);
+});
+
+test("the Timeline and the To-do are children of the one panel stack", () => {
+  // The mod ids are the ones of the Over9k mods, not the folders they come in.
+  assert.equal(child("timeline").content.mod, "over9k-prompts");
+  assert.equal(child("todo").content.mod, "over9k-todos");
+  // The children that were there before are still there, and the stack still
+  // starts on Files.
+  assert.deepEqual(stack.children.map(c => c.id).slice(0, 4), ["files", "changes", "git", "search"]);
+  assert.equal(stack.active, "files");
+  assert.deepEqual(child("search").content.props.back, { stack: "panel-body", child: "files" });
+});
+
+test("the Usage block is in the sidebar, between the lists and the footer", () => {
+  const sidebar = find(layout, "sidebar");
+  const ids = sidebar.children.map(c => c.id);
+  assert.deepEqual(ids, ["sidebar-top", "sidebar-lists", "usage", "sidebar-footer"]);
+  // The Usage mod is ours: the adapted Over9k Usage block (issue #12).
+  assert.equal(find(layout, "usage").content.mod, "over9k-usage");
+  // One block with that id, in the whole tree.
+  assert.equal(count(layout, "usage"), 1);
+  // One block with that mod, too: a second Usage block would have another id,
+  // and the sidebar would show the Usage twice.
+  const mods = JSON.stringify(layout).match(/"mod":"[^"]+"/g) ?? [];
+  assert.equal(mods.filter(m => m.includes("over9k-usage")).length, 1);
+});
+
+test("the ids of the layout that are protected are the ones it has", () => {
+  // The sheet of the work, the panel of it, and the stack of the panel.
+  const sheet = find(layout, "sheet");
+  assert.ok(sheet);
+  assert.ok(sheet.children.some(c => c.id === "panel"));
+  assert.equal(count(layout, "sheet"), 1);
+  assert.equal(count(layout, "panel"), 1);
+  assert.equal(count(layout, "panel-body"), 1);
+  // The panel is hidden, and it is as wide as it was.
+  assert.equal(panel.hidden, true);
+  assert.equal(panel.size.px, 368);
+  // The children of the stack that were there before are still there.
+  assert.deepEqual(stack.children.map(c => c.id).slice(0, 4), ["files", "changes", "git", "search"]);
+});
+
+test("the Timeline and the To-do are each in the layout once", () => {
+  assert.equal(count(layout, "timeline"), 1);
+  assert.equal(count(layout, "todo"), 1);
+  // Their mods are mounted once: there is no second Timeline and no second
+  // To-do in this tree.
+  const mods = JSON.stringify(layout).match(/"mod":"[^"]+"/g) ?? [];
+  assert.equal(mods.filter(m => m.includes("over9k-prompts")).length, 1);
+  assert.equal(mods.filter(m => m.includes("over9k-todos")).length, 1);
 });
 
 test("the search helper is mounted outside the panel, so the shortcut works while it is hidden", () => {
@@ -59,7 +112,7 @@ test("the sidebar's agents are our own list, which says the pull request of each
 });
 
 test("the editor is reached through the one editor: no second file-editor in the layout", () => {
-  const mods = JSON.stringify(layout).match(/"mod": "[^"]+"/g) ?? [];
+  const mods = JSON.stringify(layout).match(/"mod":"[^"]+"/g) ?? [];
   assert.equal(mods.filter(m => m.includes("file-editor")).length, 0);
   assert.deepEqual(layout.link_handlers, ["editor-links"]);
 });
