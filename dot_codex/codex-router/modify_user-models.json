@@ -1,0 +1,72 @@
+#!/bin/sh
+# Merge the Command Code free models into codex-router's user-models.json.
+# chezmoi feeds the file's current contents on stdin (empty on first run) and
+# installs what we print. Entries are keyed by upstreamModel, so a model the
+# router curated itself (or one we added earlier) is replaced, never duplicated,
+# and every other entry is left untouched.
+set -eu
+command -v node >/dev/null 2>&1 || { cat; exit 0; }
+# The program goes through command substitution, not a here-document on stdin:
+# stdin must stay the pipe carrying the file chezmoi is modifying.
+exec node -e "$(cat <<'NODE'
+const fs = require("fs");
+const FREE = [
+  ["stealth/glyph-cluster:free", "Glyph Cluster (FREE)", 256000,
+    "Stealth reasoning model in early access."],
+  ["recursive/flint-v1.1:free", "Flint 1.1 (FREE)", 262144,
+    "Open-weight MoE coding model, 2.5B active."],
+  ["reflection/beam-contributor:free", "Beam 1.0 Contributor (FREE)", 1048576,
+    "Reasoning model for coding and agentic workflows."],
+  ["subquadratic/subq-savant-1.4:free", "SubQ Savant 1.4 (FREE)", 4194304,
+    "Long-context reasoning model with 4M context."],
+  ["meta/muse-ember-1.1:free", "Muse Ember 1.1 (FREE)", 1048576,
+    "Multimodal reasoning for conversational and agentic work."],
+];
+const gatewaySafe = (v) => String(v).toLowerCase().replace(/[^a-z0-9-]+/g, "-")
+  .replace(/-{2,}/g, "-").replace(/^-|-$/g, "");
+const entry = ([upstream, name, ctx, desc], i) => {
+  const gatewayModel = `${gatewaySafe("commandcode")}-${gatewaySafe(upstream)}`;
+  return {
+    slug: `commandcode/${upstream}`,
+    gatewayModel,
+    compHash: `${gatewayModel}-user-v1`,
+    upstreamModel: upstream,
+    provider: "commandcode",
+    listed: true,
+    displayName: name,
+    description: `${desc} Routed via codex-router.`,
+    priority: 900 + i,
+    defaultEffort: "high",
+    reasoningLevels: [{ effort: "high", description: "Adaptive reasoning" }],
+    contextWindow: ctx,
+    autoCompact: Math.floor(ctx * 0.9),
+    inputModalities: ["text"],
+    isFree: true,
+    // The Command Code gateway is configured per-model as a Responses endpoint:
+    // Beam rejects any assistant/tool history on /chat/completions, so goal
+    // turns fail there, but the /responses route accepts them.
+    endpoint: {
+      baseUrl: "https://api.commandcode.ai/provider/v1",
+      protocol: "openai-responses",
+      credential: {
+        file: "commandcode-api-key.secret",
+        environment: ["COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY"],
+      },
+    },
+  };
+};
+const raw = fs.readFileSync(0, "utf8").replace(/^\uFEFF/, "").trim();
+let doc = { version: 1, models: [] };
+if (raw) {
+  try { doc = JSON.parse(raw); } catch { doc = { version: 1, models: [] }; }
+}
+if (!Array.isArray(doc.models)) doc.models = [];
+const wanted = FREE.map(entry);
+const byUpstream = new Map(wanted.map((m) => [m.upstreamModel, m]));
+doc.models = doc.models.map((m) => byUpstream.get(m?.upstreamModel) ?? m);
+const present = new Set(doc.models.map((m) => m?.upstreamModel));
+doc.models.push(...wanted.filter((m) => !present.has(m.upstreamModel)));
+doc.version = doc.version ?? 1;
+process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
+NODE
+)"

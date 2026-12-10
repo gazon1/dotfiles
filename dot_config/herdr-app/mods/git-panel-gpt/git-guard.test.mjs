@@ -265,9 +265,9 @@ test("a same-path same-SHA replacement is rejected by perform() and leaves refs/
   const indexBefore = gitRun(root, env, ["ls-files", "--stage"]);
   const headBefore = gitRun(root, env, ["rev-parse", "HEAD"]);
 
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
-  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
 
   // Stale request targets the original checkout identity (dir/common/dirId/commonId differ now).
   const result = await perform({
@@ -328,9 +328,9 @@ test("replacement after guard() passes but before guarded() mutation is blocked 
     return exec(command, args, opts);
   };
 
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec: racingExec }, ["guard", "probe", "guarded"]);
-  const { perform } = functionsFrom(source("ops"), { exec: racingExec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec: racingExec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
 
   const result = await perform({ op: "tag", root, on: null, name: tagName, at: head, expect });
 
@@ -353,9 +353,9 @@ test("remote probe failure refuses mutation and never falls back to local execut
     }
     return { code: 0, stdout: "", stderr: "" };
   };
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
-  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
 
   const identity = { root: "/remote/repo", dir: "/remote/repo/.git", common: "/remote/repo/.git", dirId: "10:20", commonId: "10:30", on };
   const result = await perform({
@@ -405,9 +405,9 @@ test("remote mutation uses same execution target for probe and guarded mutation;
     }
     return { code: 0, stdout: "", stderr: "" };
   };
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
-  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
 
   const identity = { root: "/remote/repo", dir: "/remote/repo/.git", common: "/remote/repo/.git", dirId: "10:20", commonId: "10:30", on };
   const result = await perform({
@@ -438,7 +438,7 @@ test("remote mutation uses same execution target for probe and guarded mutation;
     return { code: 0, stdout: "", stderr: "" };
   };
   const { guard: guard2, probe: probe2, guarded: guarded2 } = functionsFrom(source("git-guard"), { exec: execMismatch }, ["guard", "probe", "guarded"]);
-  const { perform: perform2 } = functionsFrom(source("ops"), { exec: execMismatch, READ, parseStatus, guard: guard2, probe: probe2, guarded: guarded2 }, ["perform"]);
+  const { perform: perform2 } = functionsFrom(source("ops"), { exec: execMismatch, READ, parseStatus, guard: guard2, probe: probe2, guarded: guarded2, buildOperations }, ["perform"]);
   const mismatch = await perform2({
     op: "tag",
     root: "/remote/repo",
@@ -497,9 +497,9 @@ test("ref race: tag moved after UX pre-check but before guarded() mutation is re
     return await exec(command, args, opts);
   };
 
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec: wrappedExec }, ["guard", "probe", "guarded"]);
-  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
 
   const result = await perform({
     op: "tag-delete",
@@ -546,9 +546,9 @@ test("branch race: branch switched after UX pre-check but before guarded() mutat
   assert.equal(git("symbolic-ref", "--short", "HEAD"), "other");
   assert.equal(git("rev-parse", "HEAD"), head);
 
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec: wrappedExec }, ["guard", "probe", "guarded"]);
-  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
 
   const result = await perform({
     op: "tag",
@@ -578,9 +578,9 @@ test("remote identity mismatch is rejected and no mutation runs on the wrong tar
     }
     return { code: 0, stdout: "", stderr: "" };
   };
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
-  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
 
   const identity = { root: "/remote/repo", dir: "/remote/repo/.git", common: "/remote/repo/.git", dirId: "10:20", commonId: "10:30", on };
   const result = await perform({
@@ -637,9 +637,9 @@ test("stash race: stash ref moved after UX pre-check but before guarded() mutati
   const newStash0 = gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{0}"]);
   assert.equal(newStash0, stash1Sha, "stash@{0} should now be the former stash@{1}");
 
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec: wrappedExec }, ["guard", "probe", "guarded"]);
-  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
 
   const result = await perform({
     op: "stash-drop",
@@ -659,9 +659,9 @@ test("stash race: stash ref moved after UX pre-check but before guarded() mutati
 
 test("guarded() allows mutation when branch/refs/identity are unchanged (production perform path)", async (t) => {
   const { root, env, exec, git, head, identity } = await fixture(t);
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
-  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
 
   const result = await perform({
     op: "tag",
@@ -747,9 +747,9 @@ test("stash race: stash ref moved after UX pre-check but before guarded() stash-
   const newStash0 = gitRun(root, env, ["rev-parse", "-q", "--verify", "stash@{0}"]);
   assert.equal(newStash0, stash1Sha);
 
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec: wrappedExec }, ["guard", "probe", "guarded"]);
-  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec: wrappedExec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
 
   const result = await perform({
     op: "stash-pop",
@@ -775,7 +775,7 @@ test("a branch literally named __DETACHED__ is not confused with detached HEAD (
   git("switch", "__DETACHED__");
   assert.equal(git("symbolic-ref", "--short", "HEAD"), "__DETACHED__");
 
-  const { READ, parseStatus } = await import(new URL("./git.js", import.meta.url));
+  const { READ, parseStatus, buildOperations } = await import(new URL("./git.js", import.meta.url));
   const { guard, probe, guarded } = functionsFrom(source("git-guard"), { exec }, ["guard", "probe", "guarded"]);
   const at = await probe(root, null);
   const identity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId, commonId: at.commonId, on: null };
@@ -783,7 +783,7 @@ test("a branch literally named __DETACHED__ is not confused with detached HEAD (
   // guarded() must allow a mutation when the real branch is literally named "__DETACHED__".
   const result = await performLike();
   async function performLike() {
-    const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+    const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
     return await perform({
       op: "tag",
       root,

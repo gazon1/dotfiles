@@ -1,0 +1,19 @@
+# Codex profile: Command Code free models through the local codex-router.
+# Needs: codex-router installed and running (see docs/codex-router-free-models.md).
+model = "commandcode/subquadratic/subq-savant-1.4:free"
+model_provider = "codex-router"
+model_reasoning_effort = "high"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+# The router's managed block in ~/.codex/config.toml declares this provider with
+# requires_openai_auth = true, which makes Codex open its ChatGPT sign-in screen
+# even though the router is a local, key-authenticated endpoint. Redefining the
+# provider here with the flag off opens the normal TUI. The base URL is the
+# router's own openai_base_url; the caller capability lives in the installed
+# file, not in this repo (see docs/codex-router-free-models.md).
+[model_providers.codex-router]
+name = "Codex Router (external models)"
+base_url = "http://127.0.0.1:4202/v1"
+wire_api = "responses"
+requires_openai_auth = false

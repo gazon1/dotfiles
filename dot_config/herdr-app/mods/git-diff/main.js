@@ -47,7 +47,7 @@ const DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-rena
 const PATCH = [...DIFF, "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--line-prefix=", "--submodule=short"];
 const patchArgs = (range, context, path) => [...PATCH, `-U${context}`, ...range, "--", path];
 // These scripts take data as arguments on the checkout's machine.
-const APPLY = 'patch=$1; shift; printf "%s" "$patch" | git -c apply.ignoreWhitespace=no apply --cached --whitespace=nowarn "$@" -';
+const APPLY = diff.APPLY_SCRIPT;
 const READ_CONTEXT = `git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" 'NR >= first {print substr($0, 1, 8004)} NR == last {exit}'`;
 // The panel that reads it: the Git panel of this setup, which refreshes itself at once when
 // the index moved. The name must be the one the panel reads.
@@ -440,7 +440,9 @@ export default class GitDiff extends View {
         if (now.code !== 0 || now.stdout !== stage.raw) throw new Error("The file changed. Review the refreshed diff and try again.");
         // Verify identity and apply the patch in one guarded exec on the selected target.
         // This closes the JS-level TOCTOU between guard() and the separate apply exec().
-        const result = await guarded(req.root, req.on, stage.expect, true, "sh", ["-c", APPLY, "git-diff-apply", patch, ...(staged ? ["--reverse"] : [])]);
+        const plan = diff.buildStageHunkOperation(patch, staged);
+        const step = plan.steps[0];
+        const result = await guarded(req.root, req.on, stage.expect, true, step.command, step.args);
         if (result.code !== 0) throw new Error(result.stderr.trim() || "Git could not apply the hunk to the index.");
         setShared(INDEX_CHANGED, { root: req.root, on: req.on, at: Date.now() });
       } catch (e) {
