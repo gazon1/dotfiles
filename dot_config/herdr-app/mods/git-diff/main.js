@@ -47,7 +47,7 @@ const DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-rena
 const PATCH = [...DIFF, "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--line-prefix=", "--submodule=short"];
 const patchArgs = (range, context, path) => [...PATCH, `-U${context}`, ...range, "--", path];
 // These scripts take data as arguments on the checkout's machine.
-const APPLY = 'patch=$1; shift; printf "%s" "$patch" | git -c apply.ignoreWhitespace=no apply --cached --whitespace=nowarn "$@" -';
+const APPLY = diff.APPLY_SCRIPT;
 const READ_CONTEXT = `git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" 'NR >= first {print substr($0, 1, 8004)} NR == last {exit}'`;
 // The panel that reads it: the Git panel of this setup, which refreshes itself at once when
 // the index moved. The name must be the one the panel reads.
