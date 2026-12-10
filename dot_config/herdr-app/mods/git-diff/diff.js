@@ -236,3 +236,13 @@ export function parseNameStatus(text) {
   for (let i = 0; i + 1 < f.length; i += 2) if (f[i]) out.push({ mark: f[i][0] === "T" ? "M" : f[i][0], path: f[i + 1] });
   return out;
 }
+
+// The shell program that pipes a patch (one argument) to `git apply --cached`. The guard is
+// the only place that runs it; this only describes it.
+export const APPLY_SCRIPT = 'patch=$1; shift; printf "%s" "$patch" | git -c apply.ignoreWhitespace=no apply --cached --whitespace=nowarn "$@" -';
+
+// Describe the hunk-staging write as data: { steps: [{ command, args }] }.
+export function buildStageHunkOperation(patch, reverse = false) {
+  const args = ["-c", APPLY_SCRIPT, "git-diff-apply", patch, ...(reverse ? ["--reverse"] : [])];
+  return { steps: [{ command: "sh", args: [...args] }] };
+}

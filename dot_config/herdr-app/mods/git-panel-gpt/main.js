@@ -29,9 +29,12 @@ import * as git from "./git.js";
 import * as write from "./write.js";
 import * as checkout from "./checkout.js";
 import * as links from "./links.js";
+import * as gitShared from "./shared-state.js";
 import { layout as lanes, TOP, MID } from "./lanes.js";
 
 const MOD = "git-panel-gpt";
+const STATE = "git-panel-gpt.state";
+let publishedState = null;
 
 // The composer of the ChatGPT page: the box the prompt is written into. It is
 // a contenteditable div, and it only exists when the page has loaded and the
@@ -134,11 +137,11 @@ function terminalFolder(space, tab) {
 // Whether a copy of this mod in the layout is on screen: no block around it hidden, and every
 // stack around it showing its way. A copy in a window can't be told from that one: it is
 // on screen as long as it is open (`shows()`).
-function visible() {
+function visible(mod = MOD) {
   const walk = (node, shown) => {
     if (!node || typeof node !== "object") return null;
     const here = shown && !node.hidden;
-    if (node.content?.mod === MOD) return here;
+    if (node.content?.mod === mod) return here;
     let found = null;
     for (const child of node.children ?? []) {
       const r = walk(child, here && (node.type !== "stack" || node.active === child.id));
@@ -291,7 +294,7 @@ export default class GitPanel extends View {
   // Nothing is known about the repository shown: another one is, or none.
   reset() {
     this.context = null; this.root = null; this.on = null; this.common = null; this.dir = null; this.dirId = null; this.commonId = null; this.identity = null; this.state = null;
-    this.status = git.parseStatus(""); this.heads = []; this.remotes = []; this.tags = []; this.stashes = []; this.remoteNames = [];
+    this.status = git.parseStatus(""); this.heads = []; this.remotes = []; this.tags = []; this.refs = null; this.stashes = []; this.remoteNames = [];
     this.stats = { staged: {}, unstaged: {} };
     this.commits = []; this.rows = []; this.width = 1; this.index = new Map(); this.pills = new Map();
     this.limit = PAGE; this.more = false; this.paged = null; this.stamp = null;
@@ -326,7 +329,7 @@ export default class GitPanel extends View {
     // `app` is Herdr's `window()`: the name `window` is the drawing one (`paint_path`).
     if (app()?.active === false) { this.away = true; return; }
     if (this.away) { this.away = false; this.stale = true; }
-    if (!this.shows()) return;
+    if (!this.shows() && !visible("git-diff")) return;
     // Scrolled to the end with the scrollbar, which says nothing as it moves: the wheel does
     // (`graph()`), and this is for the rest.
     if (this.view === "graph" && this.nearEnd()) this.loadMore(cx);
@@ -377,12 +380,70 @@ export default class GitPanel extends View {
     this.loading = true; this.stale = false; this.last = Date.now();
     cx.spawn(async (cx) => {
       try { await this.read(cwd, on, context, cx); }
-      catch (e) { if (this.key() === context) this.error = String(e?.message ?? e); }
+      catch (e) {
+        if (this.key() === context) this.error = String(e?.message ?? e);
+        if (this.identity) this.publishState({ error: String(e?.message ?? e) });
+      }
       this.loading = false; this.cost = Date.now() - this.last;
       if (this.again) { this.again = false; this.stale = true; }
       cx.notify();
       if (this.key() === context) this.watch(cx);
     });
+  }
+
+  publishState(overrides = {}) {
+    const identity = this.identity;
+    if (!this.root || !identity) return;
+    const same = publishedState && gitShared.sameIdentity(publishedState.identity, identity);
+    const epoch = same ? publishedState.epoch : gitShared.nextEpoch(publishedState);
+    const generation = same ? gitShared.nextGeneration(publishedState) : 1;
+    const state = {
+      on: this.on ?? null,
+      root: this.root,
+      identity,
+      branch: this.status?.branch ?? null,
+      head: this.status?.oid ?? null,
+      epoch,
+      generation,
+      publishedAt: Date.now(),
+      status: this.status ?? null,
+      refs: this.refs ?? null,
+      stashes: this.stashes ?? null,
+      numstat: this.stats ?? null,
+      loading: false,
+      error: null,
+      available: true,
+      ...overrides,
+    };
+    setShared(STATE, state);
+    publishedState = state;
+  }
+
+  // Publish an unavailable state. The consumer must reject it and must not keep the previous
+  // repository's data as if it were still current.
+  publishUnavailable() {
+    const identity = this.identity ?? null;
+    const epoch = publishedState ? gitShared.nextEpoch(publishedState) : 0;
+    const generation = publishedState ? gitShared.nextGeneration(publishedState) : 1;
+    const state = {
+      on: this.on ?? null,
+      root: this.root ?? null,
+      identity,
+      branch: null,
+      head: null,
+      epoch,
+      generation,
+      publishedAt: Date.now(),
+      status: null,
+      refs: null,
+      stashes: null,
+      numstat: null,
+      loading: false,
+      error: null,
+      available: false,
+    };
+    setShared(STATE, state);
+    publishedState = state;
   }
 
   async read(cwd, on, context, cx) {
@@ -397,9 +458,19 @@ export default class GitPanel extends View {
       // One that can't be read is not tried again: it would be chosen, fail, and be chosen.
       if (chosen) { this.bad.add(chosen); delete this.choice[folder]; } else if (under.length) this.choice[folder] = under[0];
       if (chosen || under.length) { this.remember("choice", JSON.stringify(this.choice)); this.stale = true; return; }
-      const was = this.context; this.reset(); this.context = was; this.stale = false; this.last = Date.now(); this.error = "Not a git repository"; return;
+      const was = this.context; this.reset(); this.context = was; this.stale = false; this.last = Date.now(); this.error = "Not a git repository";
+      this.publishUnavailable();
+      return;
     }
     this.survey(cwd, on, folder);
+    this.root = at.root; this.on = on; this.common = at.common; this.dir = at.dir; this.dirId = at.dirId ?? null; this.commonId = at.commonId ?? null; this.state = at.state; this.error = null;
+    // Filesystem identity is mandatory for mutations: if it cannot be confirmed, keep no mutation identity.
+    this.identity = (at.dirId && at.commonId)
+      ? { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId, commonId: at.commonId, on: on ?? null }
+      : null;
+    // Publish a loading snapshot for this target before the reads, so consumers see the
+    // transition rather than the previous repository as current.
+    this.publishState({ loading: true });
     const ask = (args) => exec("git", [...git.READ, ...args], { cwd: at.root, on });
     const [status, refs, stashes, remotes, unstaged, staged] = await Promise.all([
       ask(git.statusArgs), ask(git.refArgs), ask(git.stashArgs), ask(["remote"]),
@@ -416,11 +487,6 @@ export default class GitPanel extends View {
       log = await ask(git.logArgs(limit, Boolean(st.oid)));
       if (this.key() !== context) return;
     }
-    this.root = at.root; this.on = on; this.common = at.common; this.dir = at.dir; this.dirId = at.dirId ?? null; this.commonId = at.commonId ?? null; this.state = at.state; this.error = null;
-    // Filesystem identity is mandatory for mutations: if it cannot be confirmed, keep no mutation identity.
-    this.identity = (at.dirId && at.commonId)
-      ? { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId, commonId: at.commonId, on: on ?? null }
-      : null;
     this.loadHubCache();
     this.showDraft(JSON.stringify([on ?? null, at.root]));
     this.status = st;
@@ -428,6 +494,7 @@ export default class GitPanel extends View {
     this.remoteNames = remotes.stdout.split("\n").filter(Boolean);
     if (log) {
       const r = git.parseRefs(refs.stdout, this.remoteNames);
+      this.refs = r;
       this.heads = r.heads; this.remotes = r.remotes; this.tags = r.tags.sort((a, b) => b.time - a.time);
       this.stashes = git.parseStashes(stashes.stdout);
       this.history(log.code === 0 ? git.parseLog(log.stdout) : [], dirty, limit);
@@ -442,6 +509,7 @@ export default class GitPanel extends View {
     if (this.sel?.kind === "commit") this.load(this.sel.sha);
     // Whether the branch shown was merged: asked for that branch alone.
     this.readMerged(cx);
+    this.publishState();
   }
 
   // The repositories there are to choose from, for the folder the pane is in: the one it is

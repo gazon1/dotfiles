@@ -171,3 +171,44 @@ export function nameError(name) {
   if (name.includes("..") || name.endsWith(".") || name.endsWith(".lock") || name.includes("@{")) return "git doesn't allow that name";
   return null;
 }
+
+function step(runner, args) { return { command: runner, args: [...args] }; }
+function net(args) { return step("env", ["GIT_TERMINAL_PROMPT=0", "git", ...args]); }
+function write(args) { return step("git", ["--literal-pathspecs", ...args]); }
+function stash(args) { return step("git", ["stash", "push", ...args]); }
+
+// Build the operation data for one request. Every operation, including commit with
+// `all`, is represented as a sequence of steps; the guard is the only execution boundary.
+export function buildOperation(r) {
+  if (!r || typeof r !== "object") return null;
+  const steps = [];
+  switch (r.op) {
+    case "fetch": steps.push(net(["fetch", "--all", "--prune"])); break;
+    case "pull": steps.push(net(["pull", "--ff-only"])); break;
+    case "push": steps.push(net(["push", ...(r.track ? ["--set-upstream"] : []), r.remote, `refs/heads/${r.branch}:refs/heads/${r.remoteBranch ?? r.branch}`])); break;
+    case "forward": steps.push(net(["fetch", r.remote, `refs/heads/${r.remoteBranch}:refs/heads/${r.branch}`])); break;
+    case "switch": steps.push(write(["switch", "--", r.branch])); break;
+    case "track": steps.push(write(["switch", "--track", "--", r.name])); break;
+    case "branch": steps.push(write(r.go ? ["switch", "-c", r.name, r.at] : ["branch", "--", r.name, r.at])); break;
+    case "branch-delete": steps.push(write(["branch", "-d", "--", r.name])); break;
+    case "tag": steps.push(write(["tag", "--", r.name, r.at])); break;
+    case "tag-delete": steps.push(write(["tag", "-d", "--", r.name])); break;
+    case "tag-push": steps.push(net(["push", r.remote, `refs/tags/${r.name}:refs/tags/${r.name}`])); break;
+    case "stash": steps.push(stash(["--include-untracked", ...(r.message ? ["-m", r.message] : [])])); break;
+    case "stash-apply": steps.push(write(["stash", "apply", r.ref])); break;
+    case "stash-pop": steps.push(write(["stash", "pop", r.ref])); break;
+    case "stash-drop": steps.push(write(["stash", "drop", r.ref])); break;
+    case "stage": steps.push(write(r.paths?.length ? ["add", "-A", "--", ...r.paths] : ["add", "-A"])); break;
+    case "unstage": steps.push(write(r.paths?.length ? ["reset", "-q", "--", ...r.paths] : ["reset", "-q"])); break;
+    case "discard": steps.push(write(["stash", "push", "--include-untracked", "-m", `Discarded: ${r.path}`, "--", r.path])); break;
+    case "discard-all": steps.push(stash([...(r.includeUntracked === true ? ["--include-untracked"] : []), "-m", "Discarded: all changes"])); break;
+    case "commit": {
+      if (r.all) steps.push(write(["add", "-A"]));
+      steps.push(write(["commit", "-m", r.message]));
+      break;
+    }
+    default: return null;
+  }
+  if (!steps.length) return null;
+  return { steps };
+}

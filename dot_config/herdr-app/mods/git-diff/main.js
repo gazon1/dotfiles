@@ -30,10 +30,13 @@ import * as review from "./review.js";
 import * as syntax from "./syntax.js";
 import * as wrap from "./wrap.js";
 import { guard, guarded, probe } from "./git-guard.js";
+import * as gitShared from "../git-panel-gpt/shared-state.js";
 import FilePicker, { FILE_PICK } from "./file-picker.js";
 import ReviewNotes from "./notes.js";
 
 const MOD = "git-diff";
+const STATE = "git-panel-gpt.state";
+let lastSharedState = null;
 // The pane's name: a mod pane's own title is its folder's name.
 const TITLE = "Git Diff Viewer";
 const OPEN = `${MOD}.open`;
@@ -47,7 +50,7 @@ const DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-rena
 const PATCH = [...DIFF, "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--line-prefix=", "--submodule=short"];
 const patchArgs = (range, context, path) => [...PATCH, `-U${context}`, ...range, "--", path];
 // These scripts take data as arguments on the checkout's machine.
-const APPLY = 'patch=$1; shift; printf "%s" "$patch" | git -c apply.ignoreWhitespace=no apply --cached --whitespace=nowarn "$@" -';
+const APPLY = diff.APPLY_SCRIPT;
 const READ_CONTEXT = `git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" 'NR >= first {print substr($0, 1, 8004)} NR == last {exit}'`;
 // The panel that reads it: the Git panel of this setup, which refreshes itself at once when
 // the index moved. The name must be the one the panel reads.
@@ -77,9 +80,6 @@ const GAP_LINES = 80, EXPANDED_LINES = 640;
 // How much comparing of words one file gets (the lengths of two lines, multiplied, summed).
 const WORDS = 6000000;
 const COLOR_CHARS = 18000;
-// Uncommitted files are read again when the folder changes, at most this often, and on a
-// timer on another machine, whose folder can't be watched.
-const TICK = 2000, THERE_EVERY = 8000;
 const VIEWED_MOST = 800;
 
 const base = (path) => path.slice(path.lastIndexOf("/") + 1);
@@ -90,6 +90,19 @@ const lineKey = (line) => line.pair == null ? line.text : `${line.text}\0${line.
 // A space the text element can't drop at the start or the end of a piece of a line.
 const hard = (text) => text.replace(/ /g, " ");
 const sourceKey = (s) => (s.kind === "work" ? "work" : s.sha);
+const acceptSharedState = (identity) => {
+  const incoming = shared(STATE);
+  if (!incoming || incoming.available === false || incoming.loading || incoming.error) {
+    // Loading, error and unavailable states are not accepted data. Drop the last
+    // accepted snapshot so the consumer cannot keep showing it as current.
+    lastSharedState = null;
+    return null;
+  }
+  if (lastSharedState && !gitShared.acceptPublication(lastSharedState, incoming)) return null;
+  if (!gitShared.sameIdentity(incoming.identity, identity)) return null;
+  lastSharedState = incoming;
+  return incoming;
+};
 
 export default class GitDiff extends View {
   init(_props, cx) {
@@ -118,7 +131,6 @@ export default class GitDiff extends View {
       const last = JSON.parse(localStorage.getItem("last") ?? "null");
       if (last?.root && last?.source) this.take(last, cx);
     } catch { /* nothing to restore */ }
-    cx.timer.every(TICK, (cx) => this.tick(cx));
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -181,19 +193,6 @@ export default class GitDiff extends View {
     });
   }
 
-  tick(cx) {
-    if (this.req?.source.kind !== "work" || !this.shown()) return;
-    // While Herdr is not the active app the lists aren't read: a watch only marks them stale,
-    // and the first tick with Herdr active again reads at once. A request (`take()`) still
-    // reads at once. `app` is Herdr's `window()`, as in the Git panel.
-    if (app()?.active === false) { this.away = true; return; }
-    if (this.away) { this.away = false; this.stale = true; }
-    // A reading that took long is not started again at once: in a big repository an agent at
-    // work changes files all the time, and the readings would run back to back.
-    if (Date.now() - (this.listedAt ?? 0) < (this.cost ?? 0) * 4) return;
-    if (this.stale || (this.req.on && Date.now() - (this.listedAt ?? 0) > THERE_EVERY)) { this.stale = false; this.lists(cx); }
-  }
-
   // The files of what is shown, in one list or two.
   lists(cx) {
     // One at a time: asked again meanwhile, it starts over when this one ends.
@@ -235,18 +234,23 @@ export default class GitDiff extends View {
       } catch {
         // Identity is required for staging; leaving it out makes mutations fail closed.
       }
-      const [staged, unstaged, fresh, branch, tip] = await Promise.all([
-        files("Staged", "staged", ["--cached"]), files("Not staged", "unstaged", []),
-        this.gitOf(req, ["ls-files", "--others", "--exclude-standard", "-z"]),
-        this.gitOf(req, ["symbolic-ref", "-q", "HEAD"]),
-        this.gitOf(req, ["rev-parse", "-q", "--verify", "HEAD"]),
-      ]);
-      head = { branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : null,
-        refs: [["HEAD", tip.code === 0 ? tip.stdout.trim() : null]] };
-      if (workIdentity) head.identity = workIdentity;
-      for (const path of fresh.stdout.split("\0").filter(Boolean)) unstaged.files.push({ path, mark: "U" });
-      if (!staged.files.length) unstaged.label = "Changes";
-      groups = [staged, unstaged];
+      const sharedState = workIdentity ? acceptSharedState(workIdentity) : null;
+      if (!sharedState) {
+        head = { branch: null, refs: [] };
+        groups = [];
+      } else {
+        head = { branch: sharedState.branch ?? null, refs: sharedState.head ? [["HEAD", sharedState.head]] : [] };
+        if (sharedState.identity) head.identity = sharedState.identity;
+        const fromStatus = (files, counts) => files.map((f) => {
+          const file = { ...f, ...(counts[f.path] ?? {}) };
+          if (file.mark === "U") file.mark = "!";
+          return file;
+        });
+        const staged = { id: "staged", label: "Staged", files: fromStatus(sharedState.status?.staged ?? [], sharedState.numstat?.staged ?? {}) };
+        const unstaged = { id: "unstaged", label: "Not staged", files: fromStatus(sharedState.status?.unstaged ?? [], sharedState.numstat?.unstaged ?? {}) };
+        if (!staged.files.length) unstaged.label = "Changes";
+        groups = [staged, unstaged];
+      }
     } else if (s.kind === "branch") {
       const git = (args) => this.gitOf(req, args);
       range = await review.range(git, s, shared(review.storeKey(req))?.checkpoint ?? null, this.scope);
@@ -440,7 +444,9 @@ export default class GitDiff extends View {
         if (now.code !== 0 || now.stdout !== stage.raw) throw new Error("The file changed. Review the refreshed diff and try again.");
         // Verify identity and apply the patch in one guarded exec on the selected target.
         // This closes the JS-level TOCTOU between guard() and the separate apply exec().
-        const result = await guarded(req.root, req.on, stage.expect, true, "sh", ["-c", APPLY, "git-diff-apply", patch, ...(staged ? ["--reverse"] : [])]);
+        const plan = diff.buildStageHunkOperation(patch, staged);
+        const step = plan.steps[0];
+        const result = await guarded(req.root, req.on, stage.expect, true, step.command, step.args);
         if (result.code !== 0) throw new Error(result.stderr.trim() || "Git could not apply the hunk to the index.");
         setShared(INDEX_CHANGED, { root: req.root, on: req.on, at: Date.now() });
       } catch (e) {

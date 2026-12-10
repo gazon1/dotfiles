@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { events, functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
 import * as git from "./git.js";
+import * as gitShared from "./shared-state.js";
 import { layout as lanes } from "./lanes.js";
 
 const source = name => new URL(`./${name}.js`, import.meta.url);
@@ -36,7 +37,7 @@ function fixture(t) {
 
 function selected(root, chosen, exec) {
   const ops = functionsFrom(source("git-guard"), { exec }, ["probe", "guard"]);
-  const panel = view(source("main"), { ops, git, exec, lanes });
+  const panel = view(source("main"), { ops, git, exec, lanes, gitShared, setShared: () => {} });
   Object.assign(panel, {
     pin: { cwd: root, on: "test-machine" }, input: { value: () => "" }, drafts: new Map(),
     pending: {}, bad: new Set(), choice: {}, watch() {}, survey() {}, load() {},
