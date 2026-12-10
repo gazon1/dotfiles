@@ -18,7 +18,8 @@ successful poll and after every mutation; `git-diff` reads it with `shared`.
   identity,           // { root, dir, common, dirId, commonId, on } from git-guard.probe
   branch,             // current branch name, or null when detached
   head,               // HEAD sha the read was taken at
-  generation,         // monotonically increasing number per (on, root, identity); new value on every publish
+  epoch,              // unique id for the publication lifecycle of a target; changes when target/root/identity changes
+  generation,         // monotonically increasing number within an epoch; new value on every publish
   publishedAt,        // epoch ms when this value was written
   status,             // parsed status object (git.parseStatus) or null while loading
   refs,               // parsed refs (git.parseRefs) or null
@@ -32,11 +33,12 @@ successful poll and after every mutation; `git-diff` reads it with `shared`.
 
 ## Freshness rules
 
-- A consumer accepts a published value only when `on`, `root`, `identity` (root/dir/common/
-  dirId/commonId/on) and `generation` match the checkout it is showing. Any mismatch means
-  stale: discard, do not render, do not mutate.
-- `generation` is incremented by the panel for every publish, including after a mutation
-  revalidates. A consumer that has already seen a higher generation ignores older ones.
+- A consumer accepts a published value only within the same `epoch` and `identity`. A different
+  `epoch` or `identity` means a new target: accept regardless of generation.
+- Within the same epoch and identity, a consumer accepts only publications whose `generation`
+  is greater than the last accepted one. Older generations are stale.
+- `generation` never decreases within an epoch. `epoch` changes (and generation restarts at 1)
+  when the target, root or identity changes.
 - Initial/unpopulated state is `null` (no publish yet): consumers treat it as loading and
   render nothing Git-derived.
 - Loading: `loading === true` with the previous data retained; consumers keep showing the
@@ -48,8 +50,8 @@ successful poll and after every mutation; `git-diff` reads it with `shared`.
 
 ## Invalidation
 
-- Target change (machine or root): the panel resets `generation` to 0 and republishes with
-  the new identity; consumers discard anything whose identity differs.
+- Target change (machine or root): the panel increments `epoch` and restarts `generation` at 1,
+  republishing with the new identity; consumers accept because epoch/identity changed.
 - Mutation: the panel re-polls immediately and republishes with an incremented generation;
   consumers that already rendered the pre-mutation data see the new generation and re-render.
 - A failed remote operation never falls back to local execution: `on` stays the selected
@@ -57,7 +59,11 @@ successful poll and after every mutation; `git-diff` reads it with `shared`.
 
 ## Polling ownership
 
-- Only `git-panel-gpt` calls `cx.timer.every` for Git. `git-diff` registers no Git timer
-  and performs no Git read of its own; it reads `git-panel-gpt.state` and re-renders on
-  change. The diff's `INDEX_CHANGED` publication (after hunk staging) remains, so the panel
-  can refresh immediately.
+- Only `git-panel-gpt` calls `cx.timer.every` for Git (periodic polling of repository state).
+  `git-diff` registers no Git timer and does not poll. It consumes `git-panel-gpt.state` for
+  lists, status and invalidation.
+- `git-diff` still performs demand-driven Git reads for the selected diff and for operations
+  that require file contents (diff, blob context, branch comparison, hunk staging). These are
+  not polling and are not replaced by shared state.
+- All mutations still execute through their respective guard. Shared state carries no diff
+  contents.

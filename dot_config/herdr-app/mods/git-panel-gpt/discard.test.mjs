@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
-import { READ, parseStatus } from "./git.js";
+import { READ, parseStatus, buildOperations } from "./git.js";
 
 const source = name => new URL(`./${name}.js`, import.meta.url);
 const fixture = async (t) => {
@@ -35,7 +35,7 @@ const fixture = async (t) => {
   const at = await probe(root, null);
   const identity = { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId ?? null, commonId: at.commonId ?? null, on: null };
   const expect = { branch: "main", refs: [["HEAD", git("rev-parse", "HEAD")]], identity };
-  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded }, ["perform"]);
+  const { perform } = functionsFrom(source("ops"), { exec, READ, parseStatus, guard, probe, guarded, buildOperations }, ["perform"]);
   return {
     root, git, put, identity,
     discard: (includeUntracked) => perform({ op: "discard-all", root, on: null, expect, includeUntracked }),

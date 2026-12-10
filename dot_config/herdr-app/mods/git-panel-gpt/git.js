@@ -172,54 +172,53 @@ export function nameError(name) {
   return null;
 }
 
-function step(runner, args) { return { op: runner, command: runner, args: [...args] }; }
+function step(runner, args) { return { command: runner, args: [...args] }; }
 function net(args) { return step("env", ["GIT_TERMINAL_PROMPT=0", "git", ...args]); }
 function write(args) { return step("git", ["--literal-pathspecs", ...args]); }
 function stash(args) { return step("git", ["stash", "push", ...args]); }
 
-export function operations(r) {
+export function buildOperations(r) {
   if (!r || typeof r !== "object") return null;
-  const out = [];
+  const steps = [];
   switch (r.op) {
-    case "fetch": out.push(net(["fetch", "--all", "--prune"])); break;
-    case "pull": out.push(net(["pull", "--ff-only"])); break;
-    case "push": out.push(net(["push", ...(r.track ? ["--set-upstream"] : []), r.remote, `refs/heads/${r.branch}:refs/heads/${r.remoteBranch ?? r.branch}`])); break;
-    case "forward": out.push(net(["fetch", r.remote, `refs/heads/${r.remoteBranch}:refs/heads/${r.branch}`])); break;
-    case "switch": out.push(write(["switch", "--", r.branch])); break;
-    case "track": out.push(write(["switch", "--track", "--", r.name])); break;
-    case "branch": out.push(write(r.go ? ["switch", "-c", r.name, r.at] : ["branch", "--", r.name, r.at])); break;
-    case "branch-delete": out.push(write(["branch", "-d", "--", r.name])); break;
-    case "tag": out.push(write(["tag", "--", r.name, r.at])); break;
-    case "tag-delete": out.push(write(["tag", "-d", "--", r.name])); break;
-    case "tag-push": out.push(net(["push", r.remote, `refs/tags/${r.name}:refs/tags/${r.name}`])); break;
-    case "stash": out.push(stash(["--include-untracked", ...(r.message ? ["-m", r.message] : [])])); break;
-    case "stash-apply": out.push(write(["stash", "apply", r.ref])); break;
-    case "stash-pop": out.push(write(["stash", "pop", r.ref])); break;
-    case "stash-drop": out.push(write(["stash", "drop", r.ref])); break;
-    case "stage": out.push(write(r.paths?.length ? ["add", "-A", "--", ...r.paths] : ["add", "-A"])); break;
-    case "unstage": out.push(write(r.paths?.length ? ["reset", "-q", "--", ...r.paths] : ["reset", "-q"])); break;
-    case "discard": out.push(write(["stash", "push", "--include-untracked", "-m", `Discarded: ${r.path}`, "--", r.path])); break;
-    case "discard-all": out.push(stash([...(r.includeUntracked === true ? ["--include-untracked"] : []), "-m", "Discarded: all changes"])); break;
+    case "fetch": steps.push(net(["fetch", "--all", "--prune"])); break;
+    case "pull": steps.push(net(["pull", "--ff-only"])); break;
+    case "push": steps.push(net(["push", ...(r.track ? ["--set-upstream"] : []), r.remote, `refs/heads/${r.branch}:refs/heads/${r.remoteBranch ?? r.branch}`])); break;
+    case "forward": steps.push(net(["fetch", r.remote, `refs/heads/${r.remoteBranch}:refs/heads/${r.branch}`])); break;
+    case "switch": steps.push(write(["switch", "--", r.branch])); break;
+    case "track": steps.push(write(["switch", "--track", "--", r.name])); break;
+    case "branch": steps.push(write(r.go ? ["switch", "-c", r.name, r.at] : ["branch", "--", r.name, r.at])); break;
+    case "branch-delete": steps.push(write(["branch", "-d", "--", r.name])); break;
+    case "tag": steps.push(write(["tag", "--", r.name, r.at])); break;
+    case "tag-delete": steps.push(write(["tag", "-d", "--", r.name])); break;
+    case "tag-push": steps.push(net(["push", r.remote, `refs/tags/${r.name}:refs/tags/${r.name}`])); break;
+    case "stash": steps.push(stash(["--include-untracked", ...(r.message ? ["-m", r.message] : [])])); break;
+    case "stash-apply": steps.push(write(["stash", "apply", r.ref])); break;
+    case "stash-pop": steps.push(write(["stash", "pop", r.ref])); break;
+    case "stash-drop": steps.push(write(["stash", "drop", r.ref])); break;
+    case "stage": steps.push(write(r.paths?.length ? ["add", "-A", "--", ...r.paths] : ["add", "-A"])); break;
+    case "unstage": steps.push(write(r.paths?.length ? ["reset", "-q", "--", ...r.paths] : ["reset", "-q"])); break;
+    case "discard": steps.push(write(["stash", "push", "--include-untracked", "-m", `Discarded: ${r.path}`, "--", r.path])); break;
+    case "discard-all": steps.push(stash([...(r.includeUntracked === true ? ["--include-untracked"] : []), "-m", "Discarded: all changes"])); break;
     case "commit": {
-      if (r.all) out.push(write(["add", "-A"]));
-      out.push(write(["commit", "-m", r.message]));
+      if (r.all) steps.push(write(["add", "-A"]));
+      steps.push(write(["commit", "-m", r.message]));
       break;
     }
     default: return null;
   }
-  if (!out.length) return null;
-  out.command = out[out.length - 1].command;
-  out.op = out[out.length - 1].op;
-  out.args = [...out[out.length - 1].args];
-  out.steps = out.map((s) => ({ op: s.op, command: s.command, args: [...s.args] }));
-  return out;
+  if (!steps.length) return null;
+  return { steps };
 }
 
-export function operation(r) { return operations(r); }
-export const operationArgs = operation;
-export const planOperation = operation;
-export const mutation = operation;
-export const mutationArgs = operation;
-export const describeOperation = operation;
-export const operationPlan = operation;
-export const operationDescription = operation;
+export function buildOperation(r) { const p = buildOperations(r); return p ? p.steps[0] : null; }
+// Backwards-friendly aliases used by existing callers/tests.
+export const operations = buildOperations;
+export const operation = buildOperation;
+export const operationArgs = buildOperation;
+export const planOperation = buildOperation;
+export const mutation = buildOperation;
+export const mutationArgs = buildOperation;
+export const describeOperation = buildOperation;
+export const operationPlan = buildOperation;
+export const operationDescription = buildOperation;

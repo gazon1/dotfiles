@@ -241,14 +241,14 @@ export function parseNameStatus(text) {
 // the only place that runs it; this only describes it.
 export const APPLY_SCRIPT = 'patch=$1; shift; printf "%s" "$patch" | git -c apply.ignoreWhitespace=no apply --cached --whitespace=nowarn "$@" -';
 
-// Describe the hunk-staging write as data: { op/command: "sh", args }.
-export function stageHunkOperation(patch, reverse = false) {
+// Describe the hunk-staging write as data: { steps: [{ command, args }] }.
+export function buildStageHunkOperation(patch, reverse = false) {
   const args = ["-c", APPLY_SCRIPT, "git-diff-apply", patch, ...(reverse ? ["--reverse"] : [])];
-  const r = { op: "sh", command: "sh", args: [...args], runner: "sh" };
-  return r;
+  return { steps: [{ command: "sh", args: [...args] }] };
 }
-export const stageHunkArgs = stageHunkOperation;
-export const hunkStageOperation = stageHunkOperation;
-export const hunkStageArgs = stageHunkOperation;
-export const applyOperation = stageHunkOperation;
-export const applyArgs = stageHunkOperation;
+export const stageHunkOperation = buildStageHunkOperation;
+export const stageHunkArgs = buildStageHunkOperation;
+export const hunkStageOperation = buildStageHunkOperation;
+export const hunkStageArgs = buildStageHunkOperation;
+export const applyOperation = buildStageHunkOperation;
+export const applyArgs = buildStageHunkOperation;
