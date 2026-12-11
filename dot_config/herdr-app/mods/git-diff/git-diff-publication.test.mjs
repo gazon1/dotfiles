@@ -70,6 +70,9 @@ function pair(t, name) {
   // the pane's own business.
   const run = (command) => { if (command === "git-diff.refresh" && diff) { words += 1; diff.command("refresh", cx); } };
   const guard = functionsFrom(new URL("../git-panel-gpt/git-guard.js", import.meta.url), { exec }, ["probe", "guard", "guarded"]);
+  // The panel's own operations: a test can make the probe fail, the way an unreachable
+  // machine makes it fail.
+  const ops = { probe: guard.probe, below: async () => [], around: async () => [], waiting: () => false, take: () => null };
   const common = {
     exec, shared, setShared, run, localStorage: storage(), gitShared,
     checking: () => false, props: () => ({ tab: "t1" }), settings: () => ({}),
@@ -90,7 +93,7 @@ function pair(t, name) {
 
   const panel = view(new URL("../git-panel-gpt/main.js", import.meta.url), {
     ...common,
-    ops: { probe: guard.probe, below: async () => [], around: async () => [], waiting: () => false, take: () => null },
+    ops,
     git: gitParsers, lanes, TOP, MID,
     hub: { mergedOfBranch: async () => { throw new Error("no GitHub in a test"); }, mergedOf: () => null },
     chat: {}, browser: {}, write: { writer: () => ({ id: "fixture" }) }, checkout: {}, links: {},
@@ -125,7 +128,7 @@ function pair(t, name) {
   let reads = 0;
   diff.read = (...args) => { reads += 1; return read(...args); };
 
-  return { panel, diff, cx, settle: () => cx.settle(), store, publications, root, exec, git, put, onScreen, reads: () => reads, words: () => words };
+  return { panel, diff, cx, settle: () => cx.settle(), store, publications, root, exec, git, put, onScreen, ops, probe: guard.probe, reads: () => reads, words: () => words };
 }
 
 // The arrays of the mod are of the mod's own world: they are copied before they are compared.
@@ -293,6 +296,93 @@ test("a checkout that changes does not show the files of the repository before i
   await settle();
   assert.notEqual(store[STATE]?.identity?.root, root, "the panel publishes the other checkout");
   assert.deepEqual(paths(diff), [], "the files of the checkout before it are not shown");
+});
+
+test("a context that changes and a probe that fails takes the files of the checkout before away", async (t) => {
+  const { panel, diff, cx, settle, store, root, git, put, ops } = pair(t, "git-diff-publication-probe-failure");
+  put("a.txt", "one\n");
+  git("add", "-A");
+  git("commit", "-m", "First");
+  panel.refresh(cx);
+  await settle();
+  diff.take({ root, on: null, source: { kind: "work" } }, cx);
+  await settle();
+  put("a.txt", "two\n");
+  panel.refresh(cx);
+  await settle();
+  assert.deepEqual(paths(diff), ["a.txt"], "the file of this checkout is in the list");
+
+  // Another context, and the probe of it fails: the machine is not there.
+  const other = repo(t, "git-diff-publication-probe-failure-other");
+  panel.pin = { cwd: other.root, on: null };
+  ops.probe = async () => { throw new Error("ssh: connect to host box: Connection refused"); };
+  panel.refresh(cx);
+  await settle();
+  assert.deepEqual(paths(diff), [], "the files of the checkout before are gone");
+  assert.match(String(diff.error ?? ""), /Connection refused/, "the pane says what went wrong");
+  assert.equal(store[STATE].available, false, "the panel published that it has nothing to show");
+  assert.equal(store[STATE].identity, null, "and no identity of the checkout before");
+});
+
+test("a context with no folder takes the files of the checkout before away", async (t) => {
+  const { panel, diff, cx, settle, store, root, git, put } = pair(t, "git-diff-publication-no-folder");
+  put("a.txt", "one\n");
+  git("add", "-A");
+  git("commit", "-m", "First");
+  panel.refresh(cx);
+  await settle();
+  diff.take({ root, on: null, source: { kind: "work" } }, cx);
+  await settle();
+  put("a.txt", "two\n");
+  panel.refresh(cx);
+  await settle();
+  assert.deepEqual(paths(diff), ["a.txt"], "the file of this checkout is in the list");
+
+  // There is no folder any more: the panel has nothing to read.
+  panel.pin = { cwd: null, on: null };
+  panel.refresh(cx);
+  await settle();
+  assert.deepEqual(paths(diff), [], "the files of the checkout before are gone");
+  assert.equal(store[STATE].available, false, "the panel published that it has nothing to show");
+  assert.equal(store[STATE].identity, null, "and no identity of the checkout before");
+});
+
+test("a context that comes back shows its own files, not the snapshot of the one before", async (t) => {
+  const { panel, diff, cx, settle, store, root, git, put, ops, probe } = pair(t, "git-diff-publication-recovery");
+  put("a.txt", "one\n");
+  git("add", "-A");
+  git("commit", "-m", "First");
+  panel.refresh(cx);
+  await settle();
+  diff.take({ root, on: null, source: { kind: "work" } }, cx);
+  await settle();
+  put("a.txt", "two\n");
+  panel.refresh(cx);
+  await settle();
+  assert.deepEqual(paths(diff), ["a.txt"], "the file of this checkout is in the list");
+
+  // Another context, and the probe of it fails.
+  const other = repo(t, "git-diff-publication-recovery-other");
+  other.put("b.txt", "other\n");
+  other.git("add", "-A");
+  other.git("commit", "-m", "Other");
+  other.put("b.txt", "other\nchanged\n");
+  panel.pin = { cwd: other.root, on: null };
+  ops.probe = async () => { throw new Error("ssh: connect to host box: Connection refused"); };
+  panel.refresh(cx);
+  await settle();
+  assert.deepEqual(paths(diff), [], "the files of the checkout before are gone");
+
+  // The machine is there again: the panel reads the other checkout.
+  ops.probe = probe;
+  panel.refresh(cx);
+  await settle();
+  assert.equal(store[STATE].identity?.root, other.root, "the panel published the other checkout");
+
+  // The diff is pointed at the other checkout, as the panel asks it when a file is chosen.
+  diff.take({ root: other.root, on: null, source: { kind: "work" } }, cx);
+  await settle();
+  assert.deepEqual(paths(diff), ["b.txt"], "the files of the other checkout are in the list");
 });
 
 test("a hidden diff reads nothing, and takes the state up when it is shown again", async (t) => {

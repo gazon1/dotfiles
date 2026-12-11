@@ -12,6 +12,8 @@
 //   show()      asks the tab's diff pane for a file; edit() asks its editor
 //
 // The panel reads only while it is on screen (shows()), and writes only what ops.js lists.
+// What it read is published (git-panel-gpt.state), and the diff pane is told when it has
+// published (run("git-diff.refresh")): the panel is the one that reads Git.
 
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
@@ -294,6 +296,8 @@ export default class GitPanel extends View {
   // Nothing is known about the repository shown: another one is, or none.
   reset() {
     this.context = null; this.root = null; this.on = null; this.common = null; this.dir = null; this.dirId = null; this.commonId = null; this.identity = null; this.state = null;
+    // Nothing has been published for this context yet: a context is published about once.
+    this.publishedFor = null;
     this.status = git.parseStatus(""); this.heads = []; this.remotes = []; this.tags = []; this.refs = null; this.stashes = []; this.remoteNames = [];
     this.stats = { staged: {}, unstaged: {} };
     this.commits = []; this.rows = []; this.width = 1; this.index = new Map(); this.pills = new Map();
@@ -371,18 +375,30 @@ export default class GitPanel extends View {
   refresh(cx) {
     if (this.loading) { this.again = true; return; }
     const { cwd, on } = this.where(), context = this.key();
-    if (context !== this.context) {
+    const changed = context !== this.context;
+    if (changed) {
       this.reset();
       this.context = context;
       this.showDraft(null);
     }
+    // The checkout of the context before is not the checkout of this one: say so at once, so
+    // that a consumer does not keep the files of the repository before as current. Nothing
+    // to read is the same story, and it is told once for a context. With nothing published
+    // yet there is no snapshot to take away, and nothing is said.
+    if ((changed || !cwd) && publishedState && this.publishedFor !== context) this.publishUnavailable();
     if (!cwd) { this.error = "No folder"; return; }
     this.loading = true; this.stale = false; this.last = Date.now();
     cx.spawn(async (cx) => {
       try { await this.read(cwd, on, context, cx); }
       catch (e) {
-        if (this.key() === context) this.error = String(e?.message ?? e);
-        if (this.identity) this.publishState({ error: String(e?.message ?? e) });
+        const message = String(e?.message ?? e);
+        if (this.key() === context) this.error = message;
+        // The read failed before there was a checkout to publish: the state of the checkout
+        // before is not the state of this one. Publish the failure with a new epoch and
+        // without an identity, so that a consumer does not keep the files of the repository
+        // before as current.
+        if (this.identity) this.publishState({ error: message });
+        else this.publishUnavailable(message);
       }
       this.loading = false; this.cost = Date.now() - this.last;
       if (this.again) { this.again = false; this.stale = true; }
@@ -419,16 +435,16 @@ export default class GitPanel extends View {
   }
 
   // Publish an unavailable state. The consumer must reject it and must not keep the previous
-  // repository's data as if it were still current.
-  publishUnavailable() {
-    const identity = this.identity ?? null;
+  // repository's data as if it were still current. There is no identity in it: the checkout
+  // of the context before is not the checkout of this one, and the epoch moves on.
+  publishUnavailable(error = null) {
     const epoch = publishedState ? gitShared.nextEpoch(publishedState) : 0;
     // A new epoch starts its generations at one again (the contract in docs/git-shared-state.md).
     const generation = 1;
     const state = {
       on: this.on ?? null,
       root: this.root ?? null,
-      identity,
+      identity: null,
       branch: null,
       head: null,
       epoch,
@@ -439,7 +455,7 @@ export default class GitPanel extends View {
       stashes: null,
       numstat: null,
       loading: false,
-      error: null,
+      error,
       available: false,
     };
     this.announce(state);
@@ -450,6 +466,8 @@ export default class GitPanel extends View {
   announce(state) {
     setShared(STATE, state);
     publishedState = state;
+    // The context this publication is about: a context is published about once.
+    this.publishedFor = this.key();
     run("git-diff.refresh");
   }
 

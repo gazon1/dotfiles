@@ -35,7 +35,7 @@ what the panel published, and the diff of the file that is shown is read on dema
 {
   on,                 // execution target (machine) the read ran on, or null for local
   root,               // checkout root the read ran in
-  identity,           // { root, dir, common, dirId, commonId, on } from git-guard.probe
+  identity,           // { root, dir, common, dirId, commonId, on } from git-guard.probe, or null
   branch,             // current branch name, or null when detached
   head,               // HEAD sha the read was taken at
   epoch,              // unique id for the publication lifecycle of a target; changes when target/root/identity changes
@@ -58,6 +58,13 @@ begun. A successful read replaces it with an available state. A failed read repl
 state that has `error` set. When no repository is available, the panel publishes an unavailable
 state. Consumers must reject loading, error and unavailable states; they are lifecycle
 transitions, not data.
+
+The panel also publishes when the context changes: the folder or the machine it reads. The
+checkout of the context before is not the checkout of this one, so the panel says so at once,
+without waiting for a probe that may never succeed. The transition is an unavailable state with
+a new epoch and no identity, and the same goes for a context with no folder and for a read that
+failed before there was an identity to publish. The snapshot of the checkout before is never
+left published as if it still were about the current context.
 
 ## Freshness rules
 
