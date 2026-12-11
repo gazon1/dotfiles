@@ -161,8 +161,10 @@ test("a file that was deleted and written again is another file", { skip }, asyn
   const path = join(dir, "session.jsonl");
   writeFileSync(path, record("one"));
   const found = identity(path);
+  const other = join(dir, "other.jsonl");
+  writeFileSync(other, record("another file"));
   rmSync(path);
-  writeFileSync(path, record("another file"));
+  renameSync(other, path);
   // The path is the same, and the file at it is another one: the identity of
   // the file says it, and not its name.
   const got = await read(run, helper, dirname(path), path, 0, found);

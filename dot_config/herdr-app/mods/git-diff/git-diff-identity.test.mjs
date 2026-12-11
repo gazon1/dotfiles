@@ -1,4 +1,4 @@
-// Real diff read() must capture checkout identity before reading worktree state, and real
+// Real diff read() must capture checkout identity before the shared-state read, and real
 // stageHunk() must refuse to apply into a replacement checkout (even when diff/raw is unchanged).
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
 import { repo } from "../../../../docs/tests/git-repo.mjs";
+import * as gitShared from "../git-panel-gpt/shared-state.js";
+import * as gitParsers from "../git-panel-gpt/git.js";
 
 function makeCx() {
   const jobs = [];
@@ -23,6 +25,7 @@ function makeCx() {
 
 async function hostFor(execImpl, probeImpl, guardImpl, guardedImpl, extras = {}) {
   const diff = await import(new URL("./diff.js", import.meta.url));
+  const sharedStore = {};
   const review = await import(new URL("./review.js", import.meta.url));
   const syntax = await import(new URL("./syntax.js", import.meta.url));
   const wrap = await import(new URL("./wrap.js", import.meta.url));
@@ -42,8 +45,8 @@ async function hostFor(execImpl, probeImpl, guardImpl, guardedImpl, extras = {})
     watchFolder: () => { const p = Promise.resolve(); p.cancel = () => {}; return p; },
     openOverlay: () => {},
     run: () => {},
-    shared: () => null,
-    setShared: () => {},
+    shared: (key) => sharedStore[key] ?? null,
+    setShared: (key, value) => { sharedStore[key] = value; },
     nextCommand: () => new Promise(() => {}),
     window: () => ({ active: true }),
     appHome: () => "/tmp",
@@ -67,8 +70,38 @@ async function hostFor(execImpl, probeImpl, guardImpl, guardedImpl, extras = {})
     Textarea: {},
     PathBuilder: class {},
     console,
+    gitShared,
+    sharedStore,
     ...extras,
   };
+}
+
+async function seedSharedState(host, root, exec, gitMod) {
+  const { probe } = functionsFrom(new URL("./git-guard.js", import.meta.url), { exec }, ["probe"]);
+  const at = await probe(root, null);
+  assert.ok(at, "probe must succeed for shared state identity");
+  const statusText = exec("git", gitParsers.statusArgs).stdout;
+  const st = gitParsers.parseStatus(statusText);
+  const unstagedText = exec("git", ["diff", "--numstat", "-z", "--no-renames"]).stdout;
+  const stagedText = exec("git", ["diff", "--cached", "--numstat", "-z", "--no-renames"]).stdout;
+  const state = {
+    on: null,
+    root: at.root,
+    identity: { root: at.root, dir: at.dir, common: at.common, dirId: at.dirId, commonId: at.commonId, on: null },
+    branch: st.branch,
+    head: st.oid,
+    epoch: 1,
+    generation: 1,
+    publishedAt: Date.now(),
+    status: st,
+    refs: null,
+    stashes: null,
+    numstat: { staged: gitParsers.parseNumstat(stagedText), unstaged: gitParsers.parseNumstat(unstagedText) },
+    loading: false,
+    error: null,
+    available: true,
+  };
+  host.sharedStore["git-panel-gpt.state"] = state;
 }
 
 function gitRun(cwd, env, args) {
@@ -115,7 +148,7 @@ function prepareReplacement(t, root, env, head) {
   return replacement;
 }
 
-test("real read() captures identity before replacement during read; real stageHunk() refuses replacement and leaves it untouched", async (t) => {
+test("real read() captures identity before the shared-state read; real stageHunk() refuses replacement and leaves it untouched", async (t) => {
   const { root, exec, git, put, env } = repo(t, "git-diff-read");
   put("f.txt", "one\n");
   put("g.txt", "alpha\n");
@@ -133,7 +166,6 @@ test("real read() captures identity before replacement during read; real stageHu
 
   let swapped = false;
   let probeCalls = 0;
-  let sawReadAfterProbe = false;
   let originalIdentity = null;
   let guardProbeSawOriginal = false;
   let guardedCalls = 0;
@@ -145,7 +177,6 @@ test("real read() captures identity before replacement during read; real stageHu
     // probe() uses PROBE script (prints identity lines); guarded() uses GUARDED script (verifies then exec "$@").
     const isGuarded = script.includes("expect_root=$1") && script.includes('exec "$@"');
     const isProbe = !isGuarded && script.includes("rev-parse --show-toplevel") && script.includes("common_id=") && script.includes("printf '%s\n' \"$top\"");
-    const isReadFileList = command === "git" && Array.isArray(args) && args.includes("--name-status");
     const isFreshnessDiff = command === "git" && Array.isArray(args) && args.includes("diff") && args.includes("--full-index") && args.includes("-U3");
 
     if (isProbe) {
@@ -166,14 +197,6 @@ test("real read() captures identity before replacement during read; real stageHu
       return r;
     }
 
-    if (isReadFileList && !swapped && probeCalls >= 1) {
-      // Probe already completed (captured identity) and read() is now reading files/refs.
-      sawReadAfterProbe = true;
-      rmSync(root, { recursive: true, force: true });
-      cpSync(replacement, root, { recursive: true });
-      swapped = true;
-    }
-
     if (isFreshnessDiff && guardProbeSawOriginal) sawFreshnessDiff = true;
 
     // Guarded mutation exec runs for real against the on-disk (replacement) checkout.
@@ -190,14 +213,18 @@ test("real read() captures identity before replacement during read; real stageHu
 
   const guardMod = functionsFrom(new URL("./git-guard.js", import.meta.url), { exec: wrappedExec }, ["probe", "guard", "guarded"]);
   const host = await hostFor(wrappedExec, guardMod.probe, guardMod.guard, guardMod.guarded);
+  await seedSharedState(host, root, exec, git);
   const v = await makeView(host);
   v.req = { root, on: null, source: { kind: "work" } };
 
   const cx = makeCx();
   await v.read(cx, v.req, v.req.source);
 
-  assert.equal(sawReadAfterProbe, true, "replacement must happen during read after identity probe");
-  assert.equal(swapped, true);
+  // The shared-state read no longer performs worktree list Git reads; swap after the
+  // identity capture, before the staging path.
+  rmSync(root, { recursive: true, force: true });
+  cpSync(replacement, root, { recursive: true });
+  swapped = true;
   assert.ok(v.workHead?.identity, "read() must capture work identity");
   assert.equal(v.workHead.identity.root, root);
   assert.equal(v.workHead.identity.on, null);
@@ -321,6 +348,7 @@ test("branch race on staging: real stageHunk() refuses after branch switched pos
 
   const guardMod = functionsFrom(new URL("./git-guard.js", import.meta.url), { exec: wrappedExec }, ["probe", "guard", "guarded"]);
   const host = await hostFor(wrappedExec, guardMod.probe, guardMod.guard, guardMod.guarded);
+  await seedSharedState(host, root, exec, git);
   const v = await makeView(host);
   v.req = { root, on: null, source: { kind: "work" } };
   const cx = makeCx();

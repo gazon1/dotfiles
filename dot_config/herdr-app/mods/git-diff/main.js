@@ -6,11 +6,17 @@
 // which list it is in when there are two: "staged" or "unstaged", "untracked" in a stash.
 //
 //   take()      a request: reads the lists of files (lists(), read()) and shows one (open())
+//   published() the Git panel published: the files of the working tree are read again
 //   open()      reads one file's diff and makes its rows (diff.js)
 //   table()     draws them, side by side or one under the other
 //   mark()      a file as viewed; a mark goes when the file changes again
 //
 // Only the explicit hunk actions in a working-tree diff change the Git index.
+//
+// The list of files of a working tree is what the Git panel published (`git-panel-gpt.state`),
+// and not a read of this pane's own: the panel is the one that reads Git, and it says when it
+// has read. This pane is told (`git-diff.refresh`), and reads the files again when it is told.
+// A pane that is not on screen reads nothing: it takes the state up when it is shown again.
 //
 // Keys, while the pane has the keyboard: J/K or ↓/↑ the next and the previous file, V viewed
 // (and on to the next one not viewed), S side by side or not, W the whole file, O the editor.
@@ -24,16 +30,20 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, openOverlay, run, shared, setShared, nextCommand, checking, window as app } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, theme, settings, props, openOverlay, run, shared, setShared, nextCommand, checking, window as app } from "herdr";
 import * as diff from "./diff.js";
 import * as review from "./review.js";
 import * as syntax from "./syntax.js";
 import * as wrap from "./wrap.js";
 import { guard, guarded, probe } from "./git-guard.js";
+import * as gitShared from "../git-panel-gpt/shared-state.js";
 import FilePicker, { FILE_PICK } from "./file-picker.js";
 import ReviewNotes from "./notes.js";
 
 const MOD = "git-diff";
+const STATE = "git-panel-gpt.state";
+// The publication of the panel this pane has acted on. A new one asks for the files again.
+const publicationOf = (state) => (state ? `${state.epoch ?? 0}.${state.generation ?? 0}.${state.publishedAt ?? 0}` : "");
 // The pane's name: a mod pane's own title is its folder's name.
 const TITLE = "Git Diff Viewer";
 const OPEN = `${MOD}.open`;
@@ -47,7 +57,7 @@ const DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-rena
 const PATCH = [...DIFF, "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--line-prefix=", "--submodule=short"];
 const patchArgs = (range, context, path) => [...PATCH, `-U${context}`, ...range, "--", path];
 // These scripts take data as arguments on the checkout's machine.
-const APPLY = 'patch=$1; shift; printf "%s" "$patch" | git -c apply.ignoreWhitespace=no apply --cached --whitespace=nowarn "$@" -';
+const APPLY = diff.APPLY_SCRIPT;
 const READ_CONTEXT = `git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" 'NR >= first {print substr($0, 1, 8004)} NR == last {exit}'`;
 // The panel that reads it: the Git panel of this setup, which refreshes itself at once when
 // the index moved. The name must be the one the panel reads.
@@ -77,9 +87,6 @@ const GAP_LINES = 80, EXPANDED_LINES = 640;
 // How much comparing of words one file gets (the lengths of two lines, multiplied, summed).
 const WORDS = 6000000;
 const COLOR_CHARS = 18000;
-// Uncommitted files are read again when the folder changes, at most this often, and on a
-// timer on another machine, whose folder can't be watched.
-const TICK = 2000, THERE_EVERY = 8000;
 const VIEWED_MOST = 800;
 
 const base = (path) => path.slice(path.lastIndexOf("/") + 1);
@@ -109,6 +116,9 @@ export default class GitDiff extends View {
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     this.seen = 0; this.req = null; this.groups = []; this.cur = null; this.doc = null; this.whole = false;
+    // The publication of the panel this pane has acted on, and the one it has accepted as
+    // data: both are this pane's own, so that two panes do not take each other's state.
+    this.publication = ""; this.accepted = null; this.updating = false;
     this.mode = ["split", "unified"].includes(localStorage.getItem("mode")) ? localStorage.getItem("mode") : "auto";
     this.wrap = localStorage.getItem("wrap") !== "false";
     try { this.viewed = JSON.parse(localStorage.getItem("viewed") ?? "{}") ?? {}; } catch { this.viewed = {}; }
@@ -118,7 +128,6 @@ export default class GitDiff extends View {
       const last = JSON.parse(localStorage.getItem("last") ?? "null");
       if (last?.root && last?.source) this.take(last, cx);
     } catch { /* nothing to restore */ }
-    cx.timer.every(TICK, (cx) => this.tick(cx));
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
@@ -132,10 +141,6 @@ export default class GitDiff extends View {
   // Something to remember, written at the next draw: after an `await`, `localStorage` may be
   // another copy's, the one that drew last.
   remember(name, value) { this.pending[name] = value; }
-
-  async close() {
-    this.watched?.cancel?.();
-  }
 
   // Whether this pane's tab is the one on screen.
   shown() {
@@ -161,37 +166,71 @@ export default class GitDiff extends View {
     this.want = { path: o.path ?? null, group: o.group ?? null };
     this.remember("last", JSON.stringify({ ...this.req, path: o.path ?? null, group: o.group ?? null }));
     if (!same) { this.groups = []; this.cur = null; this.doc = null; this.whole = false; this.loaded = false; }
+    // The publication the files are read from now: the next one asks for them again.
+    this.publication = publicationOf(shared(STATE));
     this.lists(cx);
-    this.watch(cx);
   }
 
-  watch(cx) {
-    const root = this.req?.source.kind === "work" && !this.req.on ? this.req.root : null;
-    if (this.watching === root) return;
-    this.watched?.cancel?.();
-    this.watching = root;
-    if (root) cx.spawn(async () => {
-      try {
-        while (this.watching === root) {
-          this.watched = watchFolder(root);
-          await this.watched;
-          this.stale = true;
-        }
-      } catch { if (this.watching === root) this.watching = null; }
-    });
+  // The panel published something. What is on the screen may not be current any more: the
+  // files of the working tree are read again. A read that is running now is not started a
+  // second time: the one that runs after it does (relist), once.
+  published(cx) {
+    // The panel's state is about the working tree only: a commit, a branch or a stash is
+    // read from Git itself, and the panel says nothing about it.
+    if (this.req?.source.kind !== "work") return false;
+    // A pane that is not on screen reads nothing: it takes the state up when it is shown
+    // again (`panel()`), and the publication is not spent meanwhile.
+    if (!this.shown()) return false;
+    const state = shared(STATE);
+    const key = publicationOf(state);
+    if (key === this.publication) return false;
+    this.publication = key;
+    // Loading, error and unavailable are transitions, not data: what is shown is not current.
+    if (!state || state.available === false || state.loading || state.error) { this.notCurrent(cx, state); return true; }
+    this.updating = false;
+    this.lists(cx);
+    return true;
   }
 
-  tick(cx) {
+  // The panel is not giving data: what is on the screen is not current any more. The same
+  // checkout read again keeps what it has, marked as not current; another checkout, a failure
+  // and nothing at all leave the pane empty, so that no file of another repository is shown.
+  notCurrent(cx, state) {
+    const mine = this.workHead?.identity;
+    const same = Boolean(state?.identity && mine && gitShared.sameIdentity(state.identity, mine));
+    if (state?.loading && same) {
+      this.updating = true;
+      cx.notify();
+      return;
+    }
+    this.updating = false;
+    this.groups = []; this.cur = null; this.doc = null; this.loaded = false;
+    this.error = state?.error ?? (state?.available === false ? "The Git panel has no repository to show." : null);
+    cx.notify();
+  }
+
+  // A publication this pane has not acted on yet: it came while the pane was hidden, or
+  // while a read was running. The files are read again, in a task: out of the draw. A hidden
+  // pane reads nothing: it takes the state up when it is shown again.
+  panel(cx) {
     if (this.req?.source.kind !== "work" || !this.shown()) return;
-    // While Herdr is not the active app the lists aren't read: a watch only marks them stale,
-    // and the first tick with Herdr active again reads at once. A request (`take()`) still
-    // reads at once. `app` is Herdr's `window()`, as in the Git panel.
-    if (app()?.active === false) { this.away = true; return; }
-    if (this.away) { this.away = false; this.stale = true; }
-    // A reading that took long is not started again at once: in a big repository an agent at
-    // work changes files all the time, and the readings would run back to back.
-    if (Date.now() - (this.listedAt ?? 0) < (this.cost ?? 0) * 4) return;
-    if (this.stale || (this.req.on && Date.now() - (this.listedAt ?? 0) > THERE_EVERY)) { this.stale = false; this.lists(cx); }
+    if (publicationOf(shared(STATE)) === this.publication) return;
+    cx.spawn(async (cx) => { await cx.sleep(0); this.published(cx); cx.notify(); });
+  }
+
+  // The state of the panel, if it is data about this checkout and not an older publication.
+  acceptState(identity) {
+    const incoming = shared(STATE);
+    if (!incoming || incoming.available === false || incoming.loading || incoming.error) {
+      // Loading, error and unavailable states are not accepted data. Drop the last
+      // accepted snapshot so the consumer cannot keep showing it as current.
+      this.accepted = null;
+      return null;
+    }
+    if (this.accepted && !gitShared.acceptPublication(this.accepted, incoming)) return null;
+    if (!gitShared.sameIdentity(incoming.identity, identity)) return null;
+    this.accepted = incoming;
+    return incoming;
   }
 
   // The files of what is shown, in one list or two.
@@ -235,18 +274,21 @@ export default class GitDiff extends View {
       } catch {
         // Identity is required for staging; leaving it out makes mutations fail closed.
       }
-      const [staged, unstaged, fresh, branch, tip] = await Promise.all([
-        files("Staged", "staged", ["--cached"]), files("Not staged", "unstaged", []),
-        this.gitOf(req, ["ls-files", "--others", "--exclude-standard", "-z"]),
-        this.gitOf(req, ["symbolic-ref", "-q", "HEAD"]),
-        this.gitOf(req, ["rev-parse", "-q", "--verify", "HEAD"]),
-      ]);
-      head = { branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : null,
-        refs: [["HEAD", tip.code === 0 ? tip.stdout.trim() : null]] };
-      if (workIdentity) head.identity = workIdentity;
-      for (const path of fresh.stdout.split("\0").filter(Boolean)) unstaged.files.push({ path, mark: "U" });
-      if (!staged.files.length) unstaged.label = "Changes";
-      groups = [staged, unstaged];
+      const sharedState = workIdentity ? this.acceptState(workIdentity) : null;
+      if (!sharedState) {
+        head = { branch: null, refs: [] };
+        groups = [];
+      } else {
+        head = { branch: sharedState.branch ?? null, refs: sharedState.head ? [["HEAD", sharedState.head]] : [] };
+        if (sharedState.identity) head.identity = sharedState.identity;
+        // The marks are the panel's own: "U" is a file git does not have yet, and "!" a
+        // conflict. They are the marks this pane knows, and it reads them as they are.
+        const fromStatus = (files, counts) => files.map((f) => ({ ...f, ...(counts[f.path] ?? {}) }));
+        const staged = { id: "staged", label: "Staged", files: fromStatus(sharedState.status?.staged ?? [], sharedState.numstat?.staged ?? {}) };
+        const unstaged = { id: "unstaged", label: "Not staged", files: fromStatus(sharedState.status?.unstaged ?? [], sharedState.numstat?.unstaged ?? {}) };
+        if (!staged.files.length) unstaged.label = "Changes";
+        groups = [staged, unstaged];
+      }
     } else if (s.kind === "branch") {
       const git = (args) => this.gitOf(req, args);
       range = await review.range(git, s, shared(review.storeKey(req))?.checkpoint ?? null, this.scope);
@@ -440,7 +482,9 @@ export default class GitDiff extends View {
         if (now.code !== 0 || now.stdout !== stage.raw) throw new Error("The file changed. Review the refreshed diff and try again.");
         // Verify identity and apply the patch in one guarded exec on the selected target.
         // This closes the JS-level TOCTOU between guard() and the separate apply exec().
-        const result = await guarded(req.root, req.on, stage.expect, true, "sh", ["-c", APPLY, "git-diff-apply", patch, ...(staged ? ["--reverse"] : [])]);
+        const plan = diff.buildStageHunkOperation(patch, staged);
+        const step = plan.steps[0];
+        const result = await guarded(req.root, req.on, stage.expect, true, step.command, step.args);
         if (result.code !== 0) throw new Error(result.stderr.trim() || "Git could not apply the hunk to the index.");
         setShared(INDEX_CHANGED, { root: req.root, on: req.on, at: Date.now() });
       } catch (e) {
@@ -588,7 +632,8 @@ export default class GitDiff extends View {
   narrow() { return this.size ? this.width() < NARROW : false; }
 
   command(name, cx) {
-    if (name === "review-refresh" || name === "review-scope") {
+    if (name === "refresh") this.published(cx);
+    else if (name === "review-refresh" || name === "review-scope") {
       if (!this.reviewKey) return;
       const scope = name === "review-refresh" ? "auto" : this.range?.incremental ? "full" : "since";
       this.take({ ...this.req, path: this.cur?.path, scope }, cx);
@@ -702,7 +747,7 @@ export default class GitDiff extends View {
     const side = this.layout() === "split", compact = this.width() < 490;
     return h_flex().flex_none().h(40).px(12).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().max_w("55%").truncate().font_semibold().child(title))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(sub))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(this.updating ? `${sub ? sub + " · " : ""}updating…` : sub))
       .when(all.length > 0, (e) => e
         .when(!compact, (x) => x.child(div().flex_none().text_size(11).text_color(seen === all.length ? t.ansi2 : t.dim).child(`${seen} / ${all.length} viewed`)))
         .child(compact
@@ -943,6 +988,8 @@ export default class GitDiff extends View {
     this.requests(cx);
     this.filePicked(cx);
     this.arrived(cx);
+    // What the panel published since the last draw: the files are read again.
+    this.panel(cx);
     const t = theme();
     return v_flex().id("git-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(12.5)
       .track_focus(this.handle)
